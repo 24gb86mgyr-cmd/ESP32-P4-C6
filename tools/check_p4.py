@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""WEXP R01.6.3 through R01.6.5. Diagnostics only. ATHENA recommends a follow-up check."""
+"""WEXP R01.6.3 through R01.6.6. Diagnostics only. ATHENA recommends a follow-up check."""
 import argparse, glob, http.client, json, os, re, select, shutil, subprocess
 import sys, termios, time, tty
 
 
-TARGETS = ("wEXP-32 R01.6.3", "wEXP-32 R01.6.4", "wEXP-32 R01.6.5")
+TARGETS = ("wEXP-32 R01.6.3", "wEXP-32 R01.6.4", "wEXP-32 R01.6.5", "wEXP-32 R01.6.6")
 
 def athena(report):
     # Constrain both the request and the displayed advice. Never forward serial text.
@@ -125,7 +125,7 @@ def probe(port,connect=False):
         print("Checking station status and waiting up to 25 seconds for the passive scan...")
         r["Link"]=link_result(exchange(fd,"s",LINK))
         r["Scan"]="requested, no result yet"
-        command = "scan profile" if r["Firmware"] == TARGETS[2] else "scan"
+        command = "scan profile" if r["Firmware"] in TARGETS[2:] else "scan"
         scan_result(exchange(fd,command,SCAN,25),r)
         if r["Scan"]=="completed":
             r["Link"]=link_result(exchange(fd,"s",LINK))
@@ -178,7 +178,7 @@ def choose_port():
 
 def main():
     os.umask(0o077)
-    parser=argparse.ArgumentParser(description="Check WEXP R01.6.3 through R01.6.5. Default runs diagnostics only.")
+    parser=argparse.ArgumentParser(description="Check WEXP R01.6.3 through R01.6.6. Default runs diagnostics only.")
     parser.add_argument("--connect",action="store_true",help="try stored profile if disconnected after scan completion or reported scan error")
     parser.add_argument("--offline",action="store_true",help="skip local Ollama review")
     args=parser.parse_args()

@@ -4,6 +4,7 @@
 #include "NetworkList.h"
 
 #include <WiFi.h>
+#include <Preferences.h>
 #include <atomic>
 #include <string>
 
@@ -15,6 +16,34 @@ static constexpr char wifiPassword[] = "";
 #endif
 
 namespace {
+// Store both fields in one NVS value, so they cannot be updated separately.
+struct Profile {
+    char ssid[33];
+    char password[64];
+};
+enum class Source { BuiltIn, Saved, Temporary };
+Profile active{};
+Source source = Source::BuiltIn;
+constexpr const char *storeName = "wexp-wifi";
+constexpr const char *storeKey = "profile";
+
+bool valid(const Profile &p)
+{
+    size_t n = strnlen(p.ssid, sizeof(p.ssid));
+    size_t k = strnlen(p.password, sizeof(p.password));
+    return n >= 1 && n <= 32 && k >= 8 && k <= 63;
+}
+
+void fallback()
+{
+    active = {};
+    source = Source::BuiltIn;
+    if (strlen(wifiSsid) <= 32 && strlen(wifiPassword) <= 63) {
+        strcpy(active.ssid, wifiSsid);
+        strcpy(active.password, wifiPassword);
+    }
+}
+
 enum class State { Idle, Connecting, Connected, Failed, Disconnecting, DisconnectFailed };
 std::atomic<State> state{State::Idle};
 std::atomic<int> lastResult{WL_IDLE_STATUS};
@@ -100,7 +129,7 @@ String networkPage(unsigned page)
     unsigned start = (page-1)*NetworkList::pageSize;
     for (unsigned i=start; i<networks.size() && i<start+NetworkList::pageSize; ++i) {
         const auto &row = networks[i];
-        out += std::strcmp(row.name, wifiSsid)==0 ? "* " : "  ";
+        out += std::strcmp(row.name, active.ssid)==0 ? "* " : "  ";
         out += String(row.signal) + " dBm  ";
         for (const char *p=row.name; *p; ++p) {
             unsigned char c = *p;
@@ -124,13 +153,13 @@ void scanTask(void *)
     // Adapted from geo-tp v1.9 WifiService::scanDetailedNetworks.
     // Use passive discovery and omit unnamed networks.
     networks.reset();
-    const char *filter = profileOnly && wifiSsid[0] ? wifiSsid : nullptr;
+    const char *filter = profileOnly && active.ssid[0] ? active.ssid : nullptr;
     scanCount = WiFi.scanNetworks(false, false, true, 300, 0, filter);
     strongest = -1000;
     for (int i=0; i<scanCount && i<=255; ++i) {
         const String name = WiFi.SSID(i);
         const int signal = WiFi.RSSI(i);
-        if (wifiSsid[0] && name == wifiSsid && signal > strongest) strongest = signal;
+        if (active.ssid[0] && name == active.ssid && signal > strongest) strongest = signal;
         if (!profileOnly) networks.add(name.c_str(),signal);
     }
     if (scanCount >= 0) WiFi.scanDelete();
@@ -142,13 +171,97 @@ void scanTask(void *)
 void wifiTask(void *)
 {
     if (state == State::Connecting) {
-        state = connectStation(wifiSsid, wifiPassword, 15000) ? State::Connected : State::Failed;
+        state = connectStation(active.ssid, active.password, 15000) ? State::Connected : State::Failed;
     } else {
         recording = false;
         state = WiFi.disconnect(false) ? State::Idle : State::DisconnectFailed;
     }
     vTaskDelete(nullptr);
 }
+}
+
+void wifiLoadProfile()
+{
+    fallback();
+    Preferences prefs;
+    if (!prefs.begin(storeName, true)) return;
+    Profile stored{};
+    if (prefs.getBytesLength(storeKey) == sizeof(stored) &&
+        prefs.getBytes(storeKey, &stored, sizeof(stored)) == sizeof(stored) && valid(stored)) {
+        active = stored;
+        source = Source::Saved;
+    }
+    prefs.end();
+}
+
+bool wifiCanChangeProfile()
+{
+    const State s = state.load();
+    return scan == Scan::Idle && (s == State::Idle || s == State::Failed);
+}
+
+static void resetEvidence()
+{
+    recording = false;
+    attempted = false;
+    state = reportedState = State::Idle;
+    lastScan = "[Wi-Fi] Scan not run for this profile\n";
+    haveList = false;
+    networks.reset();
+}
+
+String wifiUseTemporary(const char *ssid, const char *password)
+{
+    if (!wifiCanChangeProfile()) return "[Wi-Fi] Busy. Disconnect first.\n";
+    if (!ssid || !password || !*ssid || strlen(ssid)>32 || strlen(password)<8 || strlen(password)>63)
+        return "[Wi-Fi] Invalid entry. Profile unchanged. Use setup again.\n";
+    active = {};
+    strcpy(active.ssid, ssid);
+    strcpy(active.password, password);
+    source = Source::Temporary;
+    resetEvidence();
+    return "[Wi-Fi] Temporary profile ready. Use c, then save after connection.\n";
+}
+
+static String profileInfo()
+{
+    if (!active.ssid[0]) return "[Wi-Fi] No local SSID configured\n";
+    const char *kind = source == Source::Temporary ? "temporary" :
+                       source == Source::Saved ? "saved" : "built-in";
+    return String("[Wi-Fi] Local SSID configured (") + kind + ")\n";
+}
+
+static String manageProfile(const String &verb, const String &args)
+{
+    if (verb == "profile") return profileInfo();
+    if (verb == "save") {
+        if (args.length()) return "Usage: save\n";
+        if (source != Source::Temporary) return "[Wi-Fi] No temporary profile.\n";
+        if (scan != Scan::Idle || state != State::Connected || WiFi.status() != WL_CONNECTED ||
+            WiFi.SSID() != active.ssid || !uint32_t(WiFi.localIP()))
+            return "[Wi-Fi] Connect this profile and obtain an IP before saving.\n";
+        Preferences prefs;
+        if (!prefs.begin(storeName,false)) return "[Wi-Fi] Storage unavailable.\n";
+        bool ok = prefs.putBytes(storeKey,&active,sizeof(active)) == sizeof(active);
+        prefs.end();
+        if (!ok) return "[Wi-Fi] Save failed. Temporary profile still active.\n";
+        source = Source::Saved;
+        return "[Wi-Fi] Saved to device flash.\n";
+    }
+    if (!wifiCanChangeProfile()) return "[Wi-Fi] Finish scan or disconnect with d first.\n";
+    if (verb == "forget") {
+        if (!args.equalsIgnoreCase("confirm")) return "Use forget confirm to remove the saved profile.\n";
+        Preferences prefs;
+        if (!prefs.begin(storeName,false)) return "[Wi-Fi] Storage unavailable.\n";
+        bool ok = !prefs.isKey(storeKey) || prefs.remove(storeKey);
+        prefs.end();
+        if (!ok) return "[Wi-Fi] Could not remove saved profile.\n";
+        fallback();
+    } else {
+        wifiLoadProfile();
+    }
+    resetEvidence();
+    return profileInfo();
 }
 
 static String stationSummary()
@@ -182,7 +295,7 @@ String wifiStationUpdate()
     if (scan == Scan::Done) {
         scan = Scan::Idle;
         if (scanCount < 0) lastScan = String("[Wi-Fi] Scan failed, rc=") + scanCount + "\n";
-        else if (!wifiSsid[0]) lastScan = String("[Wi-Fi] Visible access points: ") + scanCount + " (no local profile)\n";
+        else if (!active.ssid[0]) lastScan = String("[Wi-Fi] Visible access points: ") + scanCount + " (no local profile)\n";
         else if (strongest == -1000) lastScan = "[Wi-Fi] Configured network not seen\n";
         else lastScan = String("[Wi-Fi] Configured network visible, strongest signal ") + strongest + " dBm\n";
         haveList = !profileOnly && scanCount >= 0;
@@ -196,8 +309,12 @@ String wifiStationUpdate()
 
 bool wifiStationCommand(const String &verb, const String &args, String &output)
 {
+    if (verb=="profile" || verb=="save" || verb=="restore" || verb=="forget") {
+        output = manageProfile(verb,args);
+        return true;
+    }
     if (verb == "diag" || verb == "diagnostics") {
-        output = wifiSsid[0] ? "[Wi-Fi] Local SSID configured\n" : "[Wi-Fi] No local SSID configured\n";
+        output = profileInfo();
         output += scan == Scan::Idle ? lastScan : String("[Wi-Fi] Scan pending\n");
         output += stationSummary();
         output += evidence();
@@ -240,11 +357,11 @@ bool wifiStationCommand(const String &verb, const String &args, String &output)
     }
 
     const bool connecting = verb == "connect";
-    if ((!connecting && args.length()) || (connecting && args.length() && args != wifiSsid)) {
+    if ((!connecting && args.length()) || (connecting && args.length() && args != active.ssid)) {
         output = "[Wi-Fi] Use c or c <configured SSID>. Use d to disconnect.\n";
         return true;
     }
-    if (connecting && !wifiSsid[0]) {
+    if (connecting && !active.ssid[0]) {
         output = "[Wi-Fi] No local Wi-Fi profile configured\n";
         return true;
     }

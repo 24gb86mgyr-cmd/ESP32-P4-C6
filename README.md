@@ -17,6 +17,20 @@ The STA connection loop in `src/WifiStation.cpp` is adapted from [WifiService.cp
 
 Original project by [geo-tp and contributors](https://github.com/geo-tp/ESP32-Bit-Pirate/releases/tag/v1.9), MIT. The P4 build compiles the original [AliasManager and CommandHistoryManager sources and headers](https://github.com/geo-tp/ESP32-Bit-Pirate/tree/v1.9/src/Managers) unchanged in `src/Managers`. The P4 adapter normalizes command words, redacts connection arguments before history storage, and shares the dispatcher between touchscreen and Web Serial. The browser runs geo-tp’s hosted terminal directly.
 
+## R01.6.6 Wi-Fi setup on the touchscreen
+
+A profile contains one network name (SSID) and passphrase. A temporary profile lives in memory. A saved profile lives in nonvolatile storage (NVS) on the P4. A built-in profile is compiled into an image.
+
+1. Use `m 14` or `m 26`, then `profile` to check which source is active. If connected, use `d` and wait for disconnection.
+2. Type `setup` with no arguments. Enter the network name on the touchscreen and press ENTER. At PASS, enter the password on the touchscreen and press ENTER. Use 1–32 printable ASCII characters for the SSID and 8–63 for the passphrase. Case and spaces matter. DEL removes the last character. Submit an empty field to cancel, or use Ctrl+C over USB. Entry expires after two minutes of inactivity.
+3. Use `scan profile`, wait for completion, then `c`. Check `diag` after the result. Credentials are never supplied as terminal arguments. USB commands are suspended during touchscreen entry.
+4. To keep a successful connection profile across boots, use `save` after the station has obtained an IP address. It replaces the single saved profile. To discard a trial, disconnect first if needed, then use `restore` or restart. At startup the saved profile takes priority over the built-in one. Use `c` to connect.
+5. While disconnected, `forget confirm` removes the NVS profile and returns to the built-in one if present. This is not a secure erase. It cannot remove credentials compiled into firmware.
+
+For a build without embedded credentials, use `python3 tools/build_mac.py --no-profile --port /dev/cu.usbmodem101` with your actual port. This does not clear previously saved NVS data. The current build does not enable NVS encryption. Anyone with access to the flash may be able to recover saved credentials. Use a temporary profile for a borrowed access point.
+
+For a connection failure such as 203, try a separate 2.4 GHz hotspot using `setup`. If it works, record the two `diag` outcomes before restoring the original profile. A successful second test narrows the investigation but does not establish a specific router fault.
+
 ## R01.6.5 Wi-Fi list
 
 In Mode 14 (WIFI) or 26 (WEXP), type `scan` or `f` and wait for the result. This uses passive discovery adapted from [geo-tp’s v1.9 Wi-Fi service](https://github.com/geo-tp/ESP32-Bit-Pirate/blob/v1.9/src/Services/WifiService.cpp). The touchscreen and USB console display the same list, so serial logs can contain nearby network names.
@@ -41,11 +55,11 @@ An SSID is the Wi-Fi network name. Association means the station joined the acce
 
 ### Mac checks and private builds
 
-Close other serial monitors first. With Python 3, run `python3 tools/check_p4.py --connect` from this checkout to check installed R01.6.3 through R01.6.5. It switches to Wi-Fi mode, scans, tries the stored station profile if disconnected and the scan finished or reported an error, and returns to HIZ on normal completion. Omit `--connect` to skip the connection attempt. Use `--offline` to skip optional advice from local Ollama model `athena:latest`. The model receives diagnostic labels only. Run `python3 tools/test_check_p4.py` for host tests.
+Close other serial monitors first. With Python 3, run `python3 tools/check_p4.py --connect` from this checkout to check installed R01.6.3 through R01.6.6. It switches to Wi-Fi mode, scans, tries the stored station profile if disconnected and the scan finished or reported an error, and returns to HIZ on normal completion. Omit `--connect` to skip the connection attempt. Use `--offline` to skip optional advice from local Ollama model `athena:latest`. The model receives diagnostic labels only. Run `python3 tools/test_check_p4.py` for host tests.
 
-With PlatformIO installed, `python3 tools/build_mac.py` verifies a temporary private R01.6.5 build and removes the image. To build and offer upload, supply `--port` followed by the current P4 device path. The helper prompts for the SSID and passphrase, checks the image for the version and profile bytes, and requires typing `FLASH` before upload. Firmware contains the password. Keep it private and rebuild after password changes. USB ports may change on reboot.
+With PlatformIO installed, `python3 tools/build_mac.py` verifies a temporary private R01.6.6 build and removes the image. To build and offer upload, supply `--port` followed by the current P4 device path. The helper prompts for the SSID and passphrase, checks the image for the version and profile bytes, and requires typing `FLASH` before upload. Firmware contains the password. Keep it private and rebuild after password changes. USB ports may change on reboot.
 
-## Terminal quick reference · R01.6.5
+## Terminal quick reference · R01.6.6
 
 | Input | Result |
 | --- | --- |
@@ -70,7 +84,7 @@ static constexpr char wifiSsid[] = "YOUR_SSID";
 static constexpr char wifiPassword[] = "YOUR_PASSWORD";
 ```
 
-Run `m 14` or `m 26`, then `c` to connect, `s` for status, and `d` to disconnect. Enter the password only in the ignored build profile. A firmware image built with that profile contains the credential. A compatible C6 ESP-Hosted image is required for a successful association.
+Run `m 14` or `m 26`, then `c` to connect, `s` for status, and `d` to disconnect. For runtime setup, enter the password only on the touchscreen. A firmware image built with that profile contains the credential. A compatible C6 ESP-Hosted image is required for a successful association.
 
 
 ## Web Serial and PULSE discovery
