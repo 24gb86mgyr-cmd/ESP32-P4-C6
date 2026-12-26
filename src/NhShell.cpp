@@ -1,8 +1,6 @@
 // Night Heron Home shell for Guition P4 — keeps R01.6.x Terminal intact.
 #include "NhShell.h"
 
-#include <Arduino.h>
-
 namespace {
 
 lv_obj_t *home_root = nullptr;
@@ -14,6 +12,7 @@ lv_obj_t *term_prompt = nullptr;
 lv_obj_t *term_in = nullptr;
 lv_obj_t *term_kb = nullptr;
 bool terminal_visible = false;
+void (*restore_layout)(void) = nullptr;
 
 void style_card(lv_obj_t *o) {
   lv_obj_set_style_bg_color(o, lv_color_hex(0x020906), 0);
@@ -54,7 +53,7 @@ lv_obj_t *make_card(lv_obj_t *parent, const char *title, const char *detail, boo
                     lv_event_cb_t cb) {
   lv_obj_t *btn = lv_btn_create(parent);
   style_card(btn);
-  lv_obj_set_size(btn, 240, 120);
+  lv_obj_set_size(btn, 225, 120);
   if (cb) lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, nullptr);
   else lv_obj_add_state(btn, LV_STATE_DISABLED);
 
@@ -85,22 +84,22 @@ extern "C" void nh_shell_open_terminal(void) {
   if (!home_root) return;
   lv_obj_add_flag(home_root, LV_OBJ_FLAG_HIDDEN);
   set_term_hidden(false);
-  // Keyboard starts hidden; user opens via KYBD toggle (existing behavior).
-  if (term_kb) lv_obj_add_flag(term_kb, LV_OBJ_FLAG_HIDDEN);
   terminal_visible = true;
+  if (restore_layout) restore_layout();
 }
 
 extern "C" bool nh_shell_is_terminal(void) { return terminal_visible; }
 
 extern "C" void nh_shell_install(lv_obj_t *screen, lv_obj_t *title, lv_obj_t *toggle,
                                  lv_obj_t *out, lv_obj_t *prompt, lv_obj_t *in,
-                                 lv_obj_t *kb) {
+                                 lv_obj_t *kb, void (*restore_terminal_layout)(void)) {
   term_title = title;
   term_toggle = toggle;
   term_out = out;
   term_prompt = prompt;
   term_in = in;
   term_kb = kb;
+  restore_layout = restore_terminal_layout;
 
   // HOME control on Terminal surface (top bar, left of KYBD toggle).
   home_btn = lv_btn_create(screen);
@@ -117,7 +116,7 @@ extern "C" void nh_shell_install(lv_obj_t *screen, lv_obj_t *title, lv_obj_t *to
   lv_obj_set_pos(home_root, 0, 0);
   lv_obj_set_style_bg_color(home_root, lv_color_hex(0x020906), 0);
   lv_obj_set_style_border_width(home_root, 0, 0);
-  lv_obj_set_style_pad_all(home_root, 16, 0);
+  lv_obj_set_style_pad_all(home_root, 0, 0);
   lv_obj_clear_flag(home_root, LV_OBJ_FLAG_SCROLLABLE);
 
   lv_obj_t *hdr = lv_label_create(home_root);
@@ -134,15 +133,15 @@ extern "C" void nh_shell_install(lv_obj_t *screen, lv_obj_t *title, lv_obj_t *to
 
   lv_obj_t *term_card =
       make_card(home_root, "TERMINAL", "wEXP-32 command UI", true, on_open_terminal);
-  lv_obj_set_pos(term_card, 40, 90);
+  lv_obj_set_pos(term_card, 20, 90);
 
   lv_obj_t *sys_card =
       make_card(home_root, "SYSTEM", "Power / diagnostics", false, nullptr);
-  lv_obj_set_pos(sys_card, 300, 90);
+  lv_obj_set_pos(sys_card, 287, 90);
 
   lv_obj_t *net_card =
       make_card(home_root, "NETWORK", "Station / backends", false, nullptr);
-  lv_obj_set_pos(net_card, 560, 90);
+  lv_obj_set_pos(net_card, 554, 90);
 
   lv_obj_t *foot = lv_label_create(home_root);
   lv_obj_set_style_text_color(foot, lv_color_hex(0x31885b), 0);

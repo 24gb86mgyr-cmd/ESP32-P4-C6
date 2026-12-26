@@ -15,7 +15,8 @@ void nh_shell_install(lv_obj_t *screen,
                       lv_obj_t *out,
                       lv_obj_t *prompt,
                       lv_obj_t *in,
-                      lv_obj_t *kb);
+                      lv_obj_t *kb,
+                      void (*restore_terminal_layout)(void));
 
 void nh_shell_show_home(void);
 void nh_shell_open_terminal(void);
