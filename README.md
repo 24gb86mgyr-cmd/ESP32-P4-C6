@@ -2,6 +2,8 @@
 
 A P4+C6 firmware fork of [geo-tp/ESP32-Bit-Pirate v1.9](https://github.com/geo-tp/ESP32-Bit-Pirate/releases/tag/v1.9) for the Guition JC4880P443C_I_W. It keeps the Bit Pirate mode numbering and adds WEXP at Mode 26. The P4 runs the touchscreen terminal and the onboard C6 provides hosted Wi-Fi and BLE over SDIO.
 
+**Working build-out:** see [ROADMAP.md](ROADMAP.md) · [BUILD.md](BUILD.md) · [docs/HARDWARE-GATE.md](docs/HARDWARE-GATE.md)
+
 The STA connection loop in `src/WifiStation.cpp` is adapted from [WifiService.cpp at v1.9](https://github.com/geo-tp/ESP32-Bit-Pirate/blob/v1.9/src/Services/WifiService.cpp). The original MIT notice is in [LICENSE-ESP32-Bit-Pirate](LICENSE-ESP32-Bit-Pirate). The display and touch port uses the vendored Guition BSP and Espressif GT911 driver with their accompanying notices.
 
 ## Names and terms
@@ -35,7 +37,15 @@ Command words, modes, options and aliases ignore case. SSIDs and passwords prese
 
 ## Build and connect
 
-Build with `pio run -e jc4880p4`. To embed a device-local STA profile, create the ignored file `include/WexpWifiProfile.h` with two declarations. Keep the resulting image private.
+```sh
+pio run -e jc4880p4
+pio run -e jc4880p4 -t upload
+pio device monitor -e jc4880p4 -b 115200
+```
+
+Full steps: [BUILD.md](BUILD.md).
+
+To embed a device-local STA profile, create the ignored file `include/WexpWifiProfile.h` with two declarations. Keep the resulting image private.
 
 ```cpp
 static constexpr char wifiSsid[] = "YOUR_SSID";
