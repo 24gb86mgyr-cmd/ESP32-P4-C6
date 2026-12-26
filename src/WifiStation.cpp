@@ -41,6 +41,28 @@ bool connectStation(const std::string &ssid, const std::string &password, unsign
     return result == WL_CONNECTED;
 }
 
+// Only the console consumes Done, keeping results stable until printed.
+enum class Scan { Idle, Running, Done };
+std::atomic<Scan> scan{Scan::Idle};
+int scanCount;
+int strongest;
+
+void scanTask(void *)
+{
+    WiFi.persistent(false);
+    scanCount = WiFi.scanNetworks(false, false, true, 300, 0, wifiSsid[0] ? wifiSsid : nullptr);
+    strongest = -1000;
+    if (wifiSsid[0]) {
+        for (int i = 0; i < scanCount && i <= 255; ++i) {
+            if (WiFi.SSID(i) == wifiSsid && WiFi.RSSI(i) > strongest)
+                strongest = WiFi.RSSI(i);
+        }
+    }
+    if (scanCount >= 0) WiFi.scanDelete();
+    scan = Scan::Done;
+    vTaskDelete(nullptr);
+}
+
 void wifiTask(void *)
 {
     if (state == State::Connecting) {
@@ -70,6 +92,13 @@ String wifiStationStatus()
 
 String wifiStationUpdate()
 {
+    if (scan == Scan::Done) {
+        scan = Scan::Idle;
+        if (scanCount < 0) return String("[Wi-Fi] Scan failed, rc=") + scanCount + "\n";
+        if (!wifiSsid[0]) return String("[Wi-Fi] Visible access points: ") + scanCount + " (no local profile)\n";
+        if (strongest == -1000) return "[Wi-Fi] Configured network not seen\n";
+        return String("[Wi-Fi] Configured network visible, strongest signal ") + strongest + " dBm\n";
+    }
     const State current = state.load();
     if (current == reportedState) return "";
     reportedState = current;
@@ -82,7 +111,29 @@ bool wifiStationCommand(const String &verb, const String &args, String &output)
         output = wifiStationStatus();
         return true;
     }
-    if (verb != "connect" && verb != "disconnect") return false;
+    if (verb != "connect" && verb != "disconnect" && verb != "scan") return false;
+    if (verb == "scan" && args.length()) {
+        output = "[Wi-Fi] Use scan without arguments. For BLE use m 13, i, wait for READY, then scan pulse 15.\n";
+        return true;
+    }
+    if (scan != Scan::Idle) {
+        output = "[Wi-Fi] Scan in progress\n";
+        return true;
+    }
+    if (verb == "scan") {
+        if (state == State::Connecting || state == State::Disconnecting) {
+            output = "[Wi-Fi] Wait for the current operation to finish\n";
+            return true;
+        }
+        scan = Scan::Running;
+        if (xTaskCreate(scanTask, "wifi-scan", 6144, nullptr, 1, nullptr) != pdPASS) {
+            scan = Scan::Idle;
+            output = "[Wi-Fi] Could not start scan worker\n";
+        } else {
+            output = "[Wi-Fi] Passive scan started\n";
+        }
+        return true;
+    }
 
     const bool connecting = verb == "connect";
     if ((!connecting && args.length()) || (connecting && args.length() && args != wifiSsid)) {
