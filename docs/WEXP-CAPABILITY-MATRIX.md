@@ -80,7 +80,7 @@ and `ble` can instead print navigation guidance.
 - Modes 2–11 and 15–25 need actual handlers and suitable hardware, pin and
   transport integration before their names imply protocol support. BLE pairing
   and GATT, C5 TCP, Pi SSH, and Home SYSTEM/NETWORK are separate missing scopes.
-- JANUS reviewed PR #11 and was asked on [#6](https://github.com/24gb86mgyr-cmd/ESP32-P4-C6/pull/6)
-  for device observations; no device report was present in that thread when
-  this baseline was recorded. Do not promote a capability to hardware-verified
-  without a specific test and revision.
+- JANUS was asked on [Night-Heron-SENTINEL #6](https://github.com/24gb86mgyr-cmd/Night-Heron-SENTINEL/issues/6)
+  to review PR #11 and provide device observations; a response is pending.
+  Do not promote a capability to hardware-verified without a specific test
+  and revision.
