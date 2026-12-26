@@ -241,7 +241,7 @@ static bool bleCommand(String cmd) {
 }
 
 static const char *aliases[][2]={{"a","dictionary"},{"c","connect"},{"d","disconnect"},{"e","stop"},{"f","scan"},{"g","characteristics"},{"h","help"},{"i","init"},{"j","manual"},{"k","clear"},{"l","list"},{"m","mode"},{"n","subscribe"},{"p","ping"},{"r","read"},{"s","status"},{"t","history"},{"u","services"},{"v","version"},{"w","write"},{"x","exit"}};
-static constexpr char releaseName[] = "wEXP-32 R01.6.5";
+static constexpr char releaseName[] = "wEXP-32 R01.6.6";
 static const char *modeInfo(int n) {
     switch (n) {
         case 1: return "Home console";
@@ -301,7 +301,7 @@ static void helpPage(int n) {
         "alias [name] dictionary | j manual | about | v version\ninfo hardware and memory | diag Wi-Fi events\n"
         "k clear | t previous command | p local ping\n");
     if(n==13) append("i then wait for READY | f 15 or f pulse 15 | e stop\n");
-    if(n==14||n==26) append("f scan | nets [page] | scan profile | c connect | d disconnect\ndiag shows profile, last scan and station events\n");
+    if(n==14||n==26) append("f scan | nets [page] | scan profile | c connect | d disconnect\nsetup on panel | profile | save | restore | forget confirm\ndiag shows profile, last scan and station events\n");
 }
 
 static void manualPage() {
@@ -315,7 +315,7 @@ static void manualPage() {
         "   Duration 1-120 seconds, default 30. e stops.\n"
         "4. m 14 then f lists networks. * marks your profile.\n   nets 2 shows page 2. scan profile checks only your SSID.\n"
         "   c uses the local build profile. s checks the link.\n"
-        "   diag shows station events. d disconnects. Never type passwords.\n"
+        "   setup: enter SSID and password on panel, then c.\n   save keeps a connected profile in device flash.\n   diag shows station events. d disconnects. Never type passwords.\n"
         "5. m 12 then s checks USB. m 26 then s shows system status.\n"
         "6. x returns home. alias lists shortcuts. k clears output.\n"
         "Commands ignore case. Wi-Fi names retain case.\n");
@@ -328,6 +328,55 @@ static int modeNumber(String name) {
     for(int n=1;n<=26;++n)
         if(name==String(n)||name.equalsIgnoreCase(modes[n-1])) return n;
     return 0;
+}
+
+// Profile entry is local to the panel. Passphrases never enter LVGL text,
+// the serial line editor, command echo, or the shared history manager.
+enum class Entry { None, Name, Secret };
+static Entry entry = Entry::None;
+static char draftName[33], draftKey[64];
+static unsigned used;
+static unsigned long lastKey;
+
+static void finishEntry(const String &message) {
+    entry=Entry::None;
+    for (volatile char &c : draftKey) c=0;
+    memset(draftName,0,sizeof(draftName));
+    used=0;
+    lv_textarea_set_text(in,"");
+    lv_label_set_text(prompt,(String(modes[mode-1])+">").c_str());
+    append(message);
+    serialPrompt();
+}
+
+static void profileKey(int id, char value) {
+    lastKey=millis();
+    lv_textarea_set_cursor_pos(in,LV_TEXTAREA_CURSOR_LAST);
+    char *field=entry==Entry::Name ? draftName : draftKey;
+    if (id==46) {
+        if (!used) {finishEntry("[Wi-Fi] Setup canceled.\n");return;}
+        if (entry==Entry::Name) {
+            entry=Entry::Secret;
+            used=0;
+            lv_textarea_set_text(in,"");
+            lv_label_set_text(prompt,"PASS>");
+            append("[Wi-Fi] Password on touchscreen only. 8-63 characters. Empty ENTER cancels.\n");
+        } else if (used<8) append("[Wi-Fi] Too short. Use at least 8 characters.\n");
+        else finishEntry(wifiUseTemporary(draftName,draftKey));
+        return;
+    }
+    if (id==9) {
+        if (used) {field[--used]=0;lv_textarea_del_char(in);}
+        return;
+    }
+    if (value<32 || value>126) return;
+    if (used >= (entry==Entry::Name ? 32u : 63u)) {
+        append("[Wi-Fi] Length limit reached. Character ignored.\n");
+        return;
+    }
+    field[used++]=value;
+    field[used]=0;
+    lv_textarea_add_char(in,entry==Entry::Secret?'*':value);
 }
 
 static void execute(String cmd,bool fromUSB=false){
@@ -346,7 +395,21 @@ static void execute(String cmd,bool fromUSB=false){
  append(String(modes[mode-1])+"> "+history+"\n",!fromUSB);
  String modeOutput;
  String lower=verb+(args.length()?String(" ")+args:String(""));
- if(verb=="clear"||verb=="cls"){logbuf="";lv_textarea_set_text(out,"");serialText("\033[2J\033[H");serialAtLineStart=true;}
+ if(verb=="setup" && !selecting && (mode==14 || mode==26)){
+     if(args.length()) append("Use setup alone, then enter details on the touchscreen.\n");
+     else if(!wifiCanChangeProfile()) append("Wait for scan or disconnect with d first.\n");
+     else if(serialbuf.length() || lv_textarea_get_text(in)[0]) append("Clear pending input first.\n");
+     else {
+         entry=Entry::Name;
+         used=0;
+         lastKey=millis();
+         layout(true);
+         lv_label_set_text(prompt,"SSID>");
+         append("[Wi-Fi] Enter network name on touchscreen only. Empty ENTER cancels.\n");
+         return;
+     }
+ }
+ else if(verb=="clear"||verb=="cls"){logbuf="";lv_textarea_set_text(out,"");serialText("\033[2J\033[H");serialAtLineStart=true;}
  else if(verb=="dictionary"||verb=="dict"||verb=="alias"||verb=="aliases")dictionary(args);
  else if(verb=="list"||verb=="ls")listModes(args);
  else if(verb=="manual"||verb=="man")manualPage();
@@ -401,18 +464,35 @@ static void style(lv_obj_t *o){lv_obj_set_style_bg_color(o,lv_color_hex(0x020906
 static bool shift=false,sym=false;
 static lv_obj_t *keyLabels[40];
 static const char *normal="123456789 qwertyuiopasdfghjkl0zxcvbnm,./";
-static const char *symbols="!@#$%^&*( -_=+[]{}|\\:;'\"<>?/~`zxcvbnm,./";
+static const char *symbols="!@#$%^&*( -_=+[]{}|\\:;'\"<>?/~`)xcvbnm,./";
 static void refreshKeys(){for(int i=0;i<40;i++){if(i==9)continue;char c=(sym?symbols:normal)[i];char text[2]={char(shift?toupper(c):c),0};lv_label_set_text(keyLabels[i],text);}}
-static void keyevent(lv_event_t *e){int id=(intptr_t)lv_event_get_user_data(e);if(id==9)lv_textarea_del_char(in);else if(id==40){shift=!shift;refreshKeys();}else if(id==41){sym=!sym;refreshKeys();}else if(id==42)lv_textarea_add_char(in,'\t');else if(id==43)lv_textarea_add_char(in,' ');else if(id==44)lv_textarea_cursor_left(in);else if(id==45)lv_textarea_cursor_right(in);else if(id==46)submit();else{char c=(sym?symbols:normal)[id];lv_textarea_add_char(in,shift?toupper(c):c);shift=false;refreshKeys();}}
+static void keyevent(lv_event_t *e){
+    int id=(intptr_t)lv_event_get_user_data(e);
+    if(entry!=Entry::None && id!=40 && id!=41) {
+        char c=id==43?' ':id<40?(sym?symbols:normal)[id]:0;
+        profileKey(id,shift?toupper(c):c);
+        shift=false;
+        refreshKeys();
+        return;
+    }
+    if(id==9)lv_textarea_del_char(in);else if(id==40){shift=!shift;refreshKeys();}else if(id==41){sym=!sym;refreshKeys();}else if(id==42)lv_textarea_add_char(in,'\t');else if(id==43)lv_textarea_add_char(in,' ');else if(id==44)lv_textarea_cursor_left(in);else if(id==45)lv_textarea_cursor_right(in);else if(id==46)submit();else{char c=(sym?symbols:normal)[id];lv_textarea_add_char(in,shift?toupper(c):c);shift=false;refreshKeys();}}
 static void key(int id,int x,int y,int w,int h,const char *name){auto b=lv_btn_create(kb);style(b);lv_obj_set_style_bg_color(b,lv_color_hex(0x103322),0);lv_obj_set_style_border_width(b,1,0);lv_obj_set_style_bg_color(b,lv_color_hex(0x286344),LV_STATE_PRESSED);lv_obj_set_pos(b,x,y);lv_obj_set_size(b,w,h);auto l=lv_label_create(b);lv_label_set_text(l,name);lv_obj_center(l);if(id<40)keyLabels[id]=l;lv_obj_add_event_cb(b,keyevent,LV_EVENT_CLICKED,(void*)(intptr_t)id);}
 static void keyboard(lv_obj_t *s){kb=lv_obj_create(s);style(kb);lv_obj_set_style_pad_all(kb,0,0);lv_obj_set_style_border_width(kb,0,0);lv_obj_clear_flag(kb,LV_OBJ_FLAG_SCROLLABLE);lv_obj_set_pos(kb,5,282);lv_obj_set_size(kb,790,195);for(int i=0;i<40;i++){int row=i/10,col=i%10;char t[2]={normal[i],0};key(i,col*(row==3?63:79),row*39,row==3?60:76,36,i==9?"DEL":t);}key(40,0,156,88,36,"SHIFT");key(41,91,156,72,36,"SYM");key(42,166,156,72,36,"TAB");key(43,241,156,236,36,"SPACE");key(44,480,156,72,36,"<");key(45,555,156,72,36,">");key(46,633,117,154,75,"ENTER");}
 void setup(){
     for(auto &a:aliases) aliasManager.add(a[0],a[1]);
     Serial.begin(115200);
-    Serial.printf("[diag %lu ms] wEXP-32 R01.6.5 diagnostic boot reset_reason=%d\r\n",
+    wifiLoadProfile();
+    Serial.printf("[diag %lu ms] wEXP-32 R01.6.6 diagnostic boot reset_reason=%d\r\n",
                   millis(), static_cast<int>(esp_reset_reason()));
-    if(board_p4_display_init()!=ESP_OK)return;if(!lvgl_glue_start(false))return;lv_obj_t *s=lv_scr_act();style(s);lv_obj_clear_flag(s,LV_OBJ_FLAG_SCROLLABLE);auto title=lv_label_create(s);style(title);lv_label_set_text(title,"wEXP-32   R01.6.5");lv_obj_set_pos(title,10,8);toggle=lv_btn_create(s);style(toggle);lv_obj_set_size(toggle,120,30);lv_obj_set_pos(toggle,674,2);auto t=lv_label_create(toggle);lv_obj_center(t);lv_obj_add_event_cb(toggle,[](lv_event_t*){layout(!visible);},LV_EVENT_CLICKED,nullptr);out=lv_textarea_create(s);style(out);lv_obj_set_pos(out,5,34);lv_obj_set_width(out,790);lv_obj_clear_flag(out,LV_OBJ_FLAG_CLICK_FOCUSABLE);lv_obj_set_style_opa(out,LV_OPA_TRANSP,LV_PART_CURSOR);prompt=lv_label_create(s);style(prompt);lv_obj_set_x(prompt,8);lv_label_set_text(prompt,"HIZ>");in=lv_textarea_create(s);style(in);lv_textarea_set_one_line(in,true);lv_obj_set_size(in,680,36);lv_obj_set_x(in,114);lv_obj_set_style_anim_time(in,800,LV_PART_CURSOR);lv_obj_add_event_cb(in,[](lv_event_t*){layout(true);},LV_EVENT_CLICKED,nullptr);keyboard(s);layout(false);append("wEXP-32\nFork of geo-tp ESP32-Bit-Pirate v1.9 (MIT)\n\nP4 / C6 - Remote C5 - Remote Pi\nls -Al | help | manual | alias | about\nTouch the input field to type.\n\n");serialPrompt();}
+    if(board_p4_display_init()!=ESP_OK)return;if(!lvgl_glue_start(false))return;lv_obj_t *s=lv_scr_act();style(s);lv_obj_clear_flag(s,LV_OBJ_FLAG_SCROLLABLE);auto title=lv_label_create(s);style(title);lv_label_set_text(title,"wEXP-32   R01.6.6");lv_obj_set_pos(title,10,8);toggle=lv_btn_create(s);style(toggle);lv_obj_set_size(toggle,120,30);lv_obj_set_pos(toggle,674,2);auto t=lv_label_create(toggle);lv_obj_center(t);lv_obj_add_event_cb(toggle,[](lv_event_t*){layout(!visible);},LV_EVENT_CLICKED,nullptr);out=lv_textarea_create(s);style(out);lv_obj_set_pos(out,5,34);lv_obj_set_width(out,790);lv_obj_clear_flag(out,LV_OBJ_FLAG_CLICK_FOCUSABLE);lv_obj_set_style_opa(out,LV_OPA_TRANSP,LV_PART_CURSOR);prompt=lv_label_create(s);style(prompt);lv_obj_set_x(prompt,8);lv_label_set_text(prompt,"HIZ>");in=lv_textarea_create(s);style(in);lv_textarea_set_one_line(in,true);lv_obj_set_size(in,680,36);lv_obj_set_x(in,114);lv_obj_set_style_anim_time(in,800,LV_PART_CURSOR);lv_obj_add_event_cb(in,[](lv_event_t*){layout(true);},LV_EVENT_CLICKED,nullptr);keyboard(s);layout(false);append("wEXP-32\nFork of geo-tp ESP32-Bit-Pirate v1.9 (MIT)\n\nP4 / C6 - Remote C5 - Remote Pi\nls -Al | help | manual | alias | about\nTouch the input field to type.\n\n");serialPrompt();}
 void loop(){if(!out){delay(100);return;}lvgl_glue_handler();
+    if(entry!=Entry::None) {
+        if(millis()-lastKey>120000) finishEntry("[Wi-Fi] Setup expired.\n");
+        for(int n=0;n<128 && Serial.available();++n) {
+            if(Serial.read()==3 && entry!=Entry::None) finishEntry("[Wi-Fi] Setup canceled.\n");
+        }
+        return;
+    }
     String wifiUpdate=wifiStationUpdate();
     bool receivedUpdate = wifiUpdate.length() != 0;
     if (receivedUpdate) append(wifiUpdate);
@@ -425,7 +505,7 @@ void loop(){if(!out){delay(100);return;}lvgl_glue_handler();
         }
     }
     if (receivedUpdate) { serialPrompt(); serialText(displayInput()); }
-    for(int budget=0;budget<128 && Serial.available();++budget){
+    for(int budget=0;entry==Entry::None && budget<128 && Serial.available();++budget){
         int c=Serial.read();
         static int escape=0;
         if(c=='\n' && serialCR){serialCR=false;continue;}
