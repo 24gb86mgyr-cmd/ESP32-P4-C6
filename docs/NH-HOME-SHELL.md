@@ -13,9 +13,12 @@
 - TERMINAL opens existing command UI (modes, Wi-Fi, BLE, aliases).
 - HOME returns to the grid.
 - Switching views keeps the Terminal mode, input, log, keyboard layout, and
-  radio state. USB commands and radio updates continue while Home is shown.
+  radio state. USB commands and radio updates continue while Home is shown,
+  except during touchscreen Wi-Fi setup.
 - A touchscreen Wi-Fi setup in progress remains active when returning Home;
-  it still expires after two minutes or can be canceled over USB.
+  it still expires after two minutes or can be canceled over USB with Ctrl+C.
+  Other USB input is discarded and radio updates are deferred during setup,
+  as in the standalone terminal.
 - No `lv_tileview` over the log (avoids scroll fights).
 
 ## Files

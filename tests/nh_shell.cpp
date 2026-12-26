@@ -17,6 +17,21 @@ static void flush(lv_disp_drv_t *driver, const lv_area_t *, lv_color_t *) {
     lv_disp_flush_ready(driver);
 }
 
+static unsigned object_count(lv_obj_t *obj) {
+    unsigned count = 1;
+    for (uint32_t i = 0; i < lv_obj_get_child_cnt(obj); ++i)
+        count += object_count(lv_obj_get_child(obj, i));
+    return count;
+}
+
+static unsigned timer_count() {
+    unsigned count = 0;
+    for (lv_timer_t *timer = lv_timer_get_next(nullptr); timer;
+         timer = lv_timer_get_next(timer))
+        ++count;
+    return count;
+}
+
 int main() {
     lv_init();
     static lv_color_t pixels[800];
@@ -45,6 +60,8 @@ int main() {
     lv_obj_t *home_button = lv_obj_get_child(screen, -2);
     lv_obj_t *home = lv_obj_get_child(screen, -1);
     lv_obj_t *terminal_card = lv_obj_get_child(home, 2);
+    assert(lv_obj_has_state(lv_obj_get_child(home, 3), LV_STATE_DISABLED));
+    assert(lv_obj_has_state(lv_obj_get_child(home, 4), LV_STATE_DISABLED));
     assert(!nh_shell_is_terminal());
     assert(lv_obj_has_flag(out, LV_OBJ_FLAG_HIDDEN));
     assert(!lv_obj_has_flag(home, LV_OBJ_FLAG_HIDDEN));
@@ -79,4 +96,23 @@ int main() {
     restore_layout();
     lv_event_send(terminal_card, LV_EVENT_CLICKED, nullptr);
     assert(lv_obj_has_flag(keyboard, LV_OBJ_FLAG_HIDDEN));
+
+    lv_textarea_set_cursor_pos(input, 3);
+    const unsigned objects = object_count(screen);
+    const unsigned timers = timer_count();
+    for (int i = 0; i < 1000; ++i) {
+        keyboard_visible = (i % 2) != 0;
+        restore_layout();
+        lv_event_send(home_button, LV_EVENT_CLICKED, nullptr);
+        assert(!nh_shell_is_terminal());
+        assert(lv_obj_has_flag(keyboard, LV_OBJ_FLAG_HIDDEN));
+        lv_event_send(terminal_card, LV_EVENT_CLICKED, nullptr);
+        assert(nh_shell_is_terminal());
+        assert(lv_obj_has_flag(keyboard, LV_OBJ_FLAG_HIDDEN) != keyboard_visible);
+        assert(object_count(screen) == objects);
+        assert(timer_count() == timers);
+    }
+    assert(lv_textarea_get_cursor_pos(input) == 3);
+    assert(!std::strcmp(lv_textarea_get_text(input), "pending command"));
+    assert(!std::strcmp(lv_label_get_text(prompt), "WIFI>"));
 }
