@@ -24,6 +24,8 @@ static constexpr char wifiPassword[] = "YOUR_PASSWORD";
 
 Run `m 14` or `m 26`, then `c` to connect, `s` for status, and `d` to disconnect. Enter the password only in the ignored build profile. A firmware image built with that profile contains the credential. A compatible C6 ESP-Hosted image is required for a successful association.
 
+In R01.6.2, enter `scan` or `f` at the WIFI or WEXP prompt for a passive check. With a profile, the console reports visibility and strongest signal in dBm for that network. Without a profile it reports only the visible access point count. Wait for completion before connecting. This check does not test the password.
+
 ## Web Serial and PULSE discovery
 
 Open the [Bit-Pirate Web Serial Terminal](https://geo-tp.github.io/ESP32-Bit-Pirate/web-tools/web-serial-terminal/), select the board's USB serial port, and use 115200 baud. Press Enter for the current prompt. Use `version` to confirm the running build and `m 12` followed by `s` to inspect the USB console. Close any other serial monitor before connecting.
