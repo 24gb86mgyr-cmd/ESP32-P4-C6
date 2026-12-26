@@ -97,6 +97,11 @@ Enter `m 13`, then `i`, and wait for `[BLE] READY`. Run `scan pulse 15` to look 
 
 ## Module status
 
+Touch **MODULES** in the terminal header to open the carousel; select
+**TERMINAL** to return without resetting the terminal. Finish or cancel Wi-Fi
+profile entry before opening the carousel. The other carousel modules are
+unavailable; their cards do not provide simulated or live telemetry.
+
 | Modes | P4 implementation |
 | --- | --- |
 | 1 HiZ | Terminal startup, mode navigation, help, aliases, and status |
