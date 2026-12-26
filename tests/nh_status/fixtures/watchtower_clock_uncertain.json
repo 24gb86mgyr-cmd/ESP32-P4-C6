@@ -1,0 +1,21 @@
+{
+  "schema": "NH-WATCHTOWER-1",
+  "generated_at": 1700000000,
+  "nodes": {
+    "sentinel": {
+      "state": "observed",
+      "channels": {
+        "mesh_tcp": {
+          "schema": "NH-OBSERVATION-1",
+          "node": "sentinel",
+          "transport": "mesh_tcp",
+          "received_at": 1700000010,
+          "age_s": 0,
+          "freshness": "clock_uncertain",
+          "fresh_for_s": 120,
+          "data": {}
+        }
+      }
+    }
+  }
+}
