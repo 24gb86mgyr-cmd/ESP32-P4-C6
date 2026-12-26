@@ -3,6 +3,7 @@
 #include "esp_system.h"
 #include "board_p4.h"
 #include "lvgl_glue.h"
+#include "WifiStation.h"
 static lv_obj_t *out,*in,*kb,*toggle,*prompt;
 static bool visible=false, selecting=false;
 static int mode=1;
@@ -171,26 +172,30 @@ static const char *aliases[][2]={{"a","dictionary"},{"c","connect"},{"d","discon
 static void menu(){for(int i=0;i<26;i++)append(String(i+1)+". "+modes[i]+"\n");}
 static void execute(String cmd){
  cmd.trim(); if(!cmd.length())return;
- String previous=history; history=cmd;
- if(mode==13)Serial.printf("[diag %lu ms] Mode 13 command echo begin\n", millis());
- append(String(modes[mode-1])+"> "+cmd+"\n");
- if(mode==13)Serial.printf("[diag %lu ms] Mode 13 command echo end\n", millis());
  int space=cmd.indexOf(' '); String verb=space<0?cmd:cmd.substring(0,space); verb.toLowerCase();
  String args=space<0?String(""):cmd.substring(space+1); args.trim();
  for(auto &a:aliases)if(verb==a[0]){verb=a[1];break;}
+ const String previous=history;
+ // Never echo or store connection arguments, even when entered in the wrong mode.
+ history=verb=="connect"?verb:cmd;
+ if(mode==13)Serial.printf("[diag %lu ms] Mode 13 command echo begin\n", millis());
+ append(String(modes[mode-1])+"> "+history+"\n");
+ if(mode==13)Serial.printf("[diag %lu ms] Mode 13 command echo end\n", millis());
+ String modeOutput;
  String lower=verb+(args.length()?String(" ")+args:String(""));
  if(verb=="clear"||verb=="cls"){logbuf="";lv_textarea_set_text(out,"");}
- else if(verb=="dictionary"||verb=="dict"||verb=="alias"){append("ALIAS DICTIONARY\n");for(auto &a:aliases)append(String(a[0])+" = "+a[1]+"\n");append("Pending: connect disconnect characteristics list subscribe read services write\n");}
- else if(verb=="manual"||verb=="man"){append("wEXP-32 R01.4 OPERATING MANUAL\nTouch input to type; KYBD hides/shows keys.\nm lists modes; m N selects mode N. x returns to HIZ.\nh contextual help; a alias dictionary; k clears display.\nMode 13: i initializes C6 BLE; s checks readiness; f 30 scans for 30 seconds; e stops.\nScan range: 1-120 seconds. Passive discovery only.\nC6 runtime readiness must be verified. C5 TCP and Pi SSH pending.\nOther protocol handlers pending; menu is not proof of support.\nPROTOCOL DIRECTORY\n");menu();layout(false);}
- else if(verb=="help"){append("HELP: "+String(modes[mode-1])+"\nm [1-26] | s | k | x | j | a | v | t\n");if(mode==13)append("i init | f [1-120] scan | e stop\nBLE GATT connection and enumeration pending.\n");else if(mode!=1)append("Protocol handler pending.\n");}
+ else if(verb=="dictionary"||verb=="dict"||verb=="alias"){append("ALIAS DICTIONARY\n");for(auto &a:aliases)append(String(a[0])+" = "+a[1]+"\n");append("Wi-Fi: c connects, d disconnects. BLE GATT commands pending\n");}
+ else if(verb=="manual"||verb=="man"){append("wEXP-32 R01.5 OPERATING MANUAL\nTouch input to type; KYBD hides/shows keys.\nm lists modes; m N selects mode N. x returns to HIZ.\nh contextual help; a alias dictionary; k clears display.\nMode 13: i initializes C6 BLE; s checks readiness; f 30 scans for 30 seconds; e stops.\nScan range: 1-120 seconds. Passive discovery only.\nMode 14: c [configured SSID] connects; s reports status; d disconnects.\nC6 runtime readiness must be verified. C5 TCP and Pi SSH pending.\nOther protocol handlers pending; menu is not proof of support.\nPROTOCOL DIRECTORY\n");menu();layout(false);}
+ else if(verb=="help"){append("HELP: "+String(modes[mode-1])+"\nm [1-26] | s | k | x | j | a | v | t\n");if(mode==13)append("i init | f [1-120] scan | e stop\nBLE GATT connection and enumeration pending.\n");else if(mode==14)append("c [configured SSID] | s status | d disconnect\n");else if(mode==26)append("c [configured SSID] | s transport status | d disconnect\n");else if(mode!=1)append("Protocol handler pending.\n");}
  else if(verb=="mode"&&!args.length()){selecting=true;menu();append("Mode number >\n");}
  else if(verb=="exit"){if(mode==13&&bleReady)ble_gap_disc_cancel();mode=1;selecting=false;}
- else if(verb=="mode"||selecting){String n=verb=="mode"?args:verb;bool numeric=n.length()>0;for(unsigned i=0;i<n.length();i++)if(!isDigit(n[i]))numeric=false;int v=n.toInt();if(numeric&&v>=1&&v<=26){if(mode==13&&v!=13&&bleReady)ble_gap_disc_cancel();mode=v;selecting=false;append(String(modes[v-1])+" selected\n");if(v!=1&&v!=13)append("Protocol handler pending.\n");}else append("Enter a mode number 1-26.\n");}
- else if(verb=="version")append("wEXP-32 R01.4\n");
+ else if(verb=="mode"||selecting){String n=verb=="mode"?args:verb;bool numeric=n.length()>0;for(unsigned i=0;i<n.length();i++)if(!isDigit(n[i]))numeric=false;int v=n.toInt();if(numeric&&v>=1&&v<=26){if(mode==13&&v!=13&&bleReady)ble_gap_disc_cancel();mode=v;selecting=false;append(String(modes[v-1])+" selected\n");if(v!=1&&v!=13&&v!=14&&v!=26)append("Protocol handler pending.\n");}else append("Enter a mode number 1-26.\n");}
+ else if(verb=="version")append("wEXP-32 R01.5\n");
  else if(verb=="history")append(previous+"\n");
  else if(verb=="ping")append("PONG LOCAL P4\n");
  else if(mode==13&&bleCommand(lower)){}
- else if(verb=="status")append(String("P4 terminal ACTIVE\nC6 BLE initialized=")+(bleStarted?"YES":"NO")+" ready="+(bleReady?"YES":"NO")+"\nC6 WiFi / C5 TCP / Pi SSH: pending\n");
+ else if((mode==14||(mode==26&&verb!="status"))&&wifiStationCommand(verb,args,modeOutput)){append(modeOutput);}
+ else if(verb=="status")append(String("P4 terminal ACTIVE\nC6 BLE initialized=")+(bleStarted?"YES":"NO")+" ready="+(bleReady?"YES":"NO")+"\n"+wifiStationStatus()+"C5 TCP / Pi SSH: pending\n");
  else append("UNAVAILABLE: command handler not integrated.\n");
  lv_label_set_text(prompt,(String(modes[mode-1])+">").c_str());
 }
@@ -206,10 +211,12 @@ static void key(int id,int x,int y,int w,int h,const char *name){auto b=lv_btn_c
 static void keyboard(lv_obj_t *s){kb=lv_obj_create(s);style(kb);lv_obj_set_style_pad_all(kb,0,0);lv_obj_set_style_border_width(kb,0,0);lv_obj_clear_flag(kb,LV_OBJ_FLAG_SCROLLABLE);lv_obj_set_pos(kb,5,282);lv_obj_set_size(kb,790,195);for(int i=0;i<40;i++){int row=i/10,col=i%10;char t[2]={normal[i],0};key(i,col*(row==3?63:79),row*39,row==3?60:76,36,i==9?"DEL":t);}key(40,0,156,88,36,"SHIFT");key(41,91,156,72,36,"SYM");key(42,166,156,72,36,"TAB");key(43,241,156,236,36,"SPACE");key(44,480,156,72,36,"<");key(45,555,156,72,36,">");key(46,633,117,154,75,"ENTER");}
 void setup(){
     Serial.begin(115200);
-    Serial.printf("[diag %lu ms] wEXP-32 R01.4 diagnostic boot reset_reason=%d\n",
+    Serial.printf("[diag %lu ms] wEXP-32 R01.5 diagnostic boot reset_reason=%d\n",
                   millis(), static_cast<int>(esp_reset_reason()));
-    if(board_p4_display_init()!=ESP_OK)return;if(!lvgl_glue_start(false))return;lv_obj_t *s=lv_scr_act();style(s);lv_obj_clear_flag(s,LV_OBJ_FLAG_SCROLLABLE);auto title=lv_label_create(s);style(title);lv_label_set_text(title,"wEXP-32   R01.4");lv_obj_set_pos(title,10,8);toggle=lv_btn_create(s);style(toggle);lv_obj_set_size(toggle,120,30);lv_obj_set_pos(toggle,674,2);auto t=lv_label_create(toggle);lv_obj_center(t);lv_obj_add_event_cb(toggle,[](lv_event_t*){layout(!visible);},LV_EVENT_CLICKED,nullptr);out=lv_textarea_create(s);style(out);lv_obj_set_pos(out,5,34);lv_obj_set_width(out,790);lv_obj_clear_flag(out,LV_OBJ_FLAG_CLICK_FOCUSABLE);lv_obj_set_style_opa(out,LV_OPA_TRANSP,LV_PART_CURSOR);prompt=lv_label_create(s);style(prompt);lv_obj_set_x(prompt,8);lv_label_set_text(prompt,"HIZ>");in=lv_textarea_create(s);style(in);lv_textarea_set_one_line(in,true);lv_obj_set_size(in,680,36);lv_obj_set_x(in,114);lv_obj_set_style_anim_time(in,800,LV_PART_CURSOR);lv_obj_add_event_cb(in,[](lv_event_t*){layout(true);},LV_EVENT_CLICKED,nullptr);keyboard(s);layout(false);append("wEXP-32\nReady to board.\n\nP4 / C6 - Remote C5 - Remote Pi\nType 'm' for protocols 1-26 or 'help'.\nTouch the input field to type.\n\n");}
+    if(board_p4_display_init()!=ESP_OK)return;if(!lvgl_glue_start(false))return;lv_obj_t *s=lv_scr_act();style(s);lv_obj_clear_flag(s,LV_OBJ_FLAG_SCROLLABLE);auto title=lv_label_create(s);style(title);lv_label_set_text(title,"wEXP-32   R01.5");lv_obj_set_pos(title,10,8);toggle=lv_btn_create(s);style(toggle);lv_obj_set_size(toggle,120,30);lv_obj_set_pos(toggle,674,2);auto t=lv_label_create(toggle);lv_obj_center(t);lv_obj_add_event_cb(toggle,[](lv_event_t*){layout(!visible);},LV_EVENT_CLICKED,nullptr);out=lv_textarea_create(s);style(out);lv_obj_set_pos(out,5,34);lv_obj_set_width(out,790);lv_obj_clear_flag(out,LV_OBJ_FLAG_CLICK_FOCUSABLE);lv_obj_set_style_opa(out,LV_OPA_TRANSP,LV_PART_CURSOR);prompt=lv_label_create(s);style(prompt);lv_obj_set_x(prompt,8);lv_label_set_text(prompt,"HIZ>");in=lv_textarea_create(s);style(in);lv_textarea_set_one_line(in,true);lv_obj_set_size(in,680,36);lv_obj_set_x(in,114);lv_obj_set_style_anim_time(in,800,LV_PART_CURSOR);lv_obj_add_event_cb(in,[](lv_event_t*){layout(true);},LV_EVENT_CLICKED,nullptr);keyboard(s);layout(false);append("wEXP-32\nReady to board.\n\nP4 / C6 - Remote C5 - Remote Pi\nType 'm' for protocols 1-26 or 'help'.\nTouch the input field to type.\n\n");}
 void loop(){if(!out){delay(100);return;}lvgl_glue_handler();
+    String wifiUpdate=wifiStationUpdate();
+    if(wifiUpdate.length())append(wifiUpdate);
     if(bleQueue){
         BleLine line;
         for(int i=0;i<8;i++){
