@@ -17,7 +17,20 @@ The STA connection loop in `src/WifiStation.cpp` is adapted from [WifiService.cp
 
 Original project by [geo-tp and contributors](https://github.com/geo-tp/ESP32-Bit-Pirate/releases/tag/v1.9), MIT. The P4 build compiles the original [AliasManager and CommandHistoryManager sources and headers](https://github.com/geo-tp/ESP32-Bit-Pirate/tree/v1.9/src/Managers) unchanged in `src/Managers`. The P4 adapter normalizes command words, redacts connection arguments before history storage, and shares the dispatcher between touchscreen and Web Serial. The browser runs geo-tp’s hosted terminal directly.
 
-## R01.6.4 station diagnostics
+## R01.6.5 Wi-Fi list
+
+In Mode 14 (WIFI) or 26 (WEXP), type `scan` or `f` and wait for the result. This uses passive discovery adapted from [geo-tp’s v1.9 Wi-Fi service](https://github.com/geo-tp/ESP32-Bit-Pirate/blob/v1.9/src/Services/WifiService.cpp). The touchscreen and USB console display the same list, so serial logs can contain nearby network names.
+
+| Command | Result |
+| --- | --- |
+| `scan`, `scan all`, `f` | List visible named networks by strongest signal first. An asterisk marks the configured SSID. |
+| `nets`, `nets 2` | Show page one or two from the last full scan. Each page holds eight names. |
+| `scan profile` | Replace the list with the previous summary-only check. The Mac diagnostic uses this form on R01.6.5. |
+| `c` | Connect with the local build profile. Listing networks does not change the profile. |
+
+Results use the first 256 driver entries. Repeated names collapse into one row with the strongest signal. Matching is case-sensitive. Blank names are omitted. The console escapes control characters, backslashes and non-ASCII bytes. Use `diag` to see the profile summary without printing the list. Neither scan verifies credentials.
+
+## Station diagnostics
 
 An SSID is the Wi-Fi network name. Association means the station joined the access point at the link layer. The IP event indicates that the station obtained a network address. The driver may report a disconnect reason separately from Arduino station status.
 
@@ -28,11 +41,11 @@ An SSID is the Wi-Fi network name. Association means the station joined the acce
 
 ### Mac checks and private builds
 
-Close other serial monitors first. With Python 3, run `python3 tools/check_p4.py --connect` from this checkout to check installed R01.6.3 or R01.6.4. It switches to Wi-Fi mode, scans, tries the stored station profile if disconnected and the scan finished or reported an error, and returns to HIZ on normal completion. Omit `--connect` to skip the connection attempt. Use `--offline` to skip optional advice from local Ollama model `athena:latest`. The model receives diagnostic labels only. Run `python3 tools/test_check_p4.py` for host tests.
+Close other serial monitors first. With Python 3, run `python3 tools/check_p4.py --connect` from this checkout to check installed R01.6.3 through R01.6.5. It switches to Wi-Fi mode, scans, tries the stored station profile if disconnected and the scan finished or reported an error, and returns to HIZ on normal completion. Omit `--connect` to skip the connection attempt. Use `--offline` to skip optional advice from local Ollama model `athena:latest`. The model receives diagnostic labels only. Run `python3 tools/test_check_p4.py` for host tests.
 
-With PlatformIO installed, `python3 tools/build_mac.py` verifies a temporary private R01.6.4 build and removes the image. To build and offer upload, supply `--port` followed by the current P4 device path. The helper prompts for the SSID and passphrase, checks the image for the version and profile bytes, and requires typing `FLASH` before upload. Firmware contains the password. Keep it private and rebuild after password changes. USB ports may change on reboot.
+With PlatformIO installed, `python3 tools/build_mac.py` verifies a temporary private R01.6.5 build and removes the image. To build and offer upload, supply `--port` followed by the current P4 device path. The helper prompts for the SSID and passphrase, checks the image for the version and profile bytes, and requires typing `FLASH` before upload. Firmware contains the password. Keep it private and rebuild after password changes. USB ports may change on reboot.
 
-## Terminal quick reference · R01.6.4
+## Terminal quick reference · R01.6.5
 
 | Input | Result |
 | --- | --- |
@@ -59,7 +72,6 @@ static constexpr char wifiPassword[] = "YOUR_PASSWORD";
 
 Run `m 14` or `m 26`, then `c` to connect, `s` for status, and `d` to disconnect. Enter the password only in the ignored build profile. A firmware image built with that profile contains the credential. A compatible C6 ESP-Hosted image is required for a successful association.
 
-From R01.6.2 onward, enter `scan` or `f` at the WIFI or WEXP prompt for a passive check. With a profile, the console reports visibility and strongest signal in dBm for that network. Without a profile it reports only the visible access point count. Wait for completion before connecting. This check does not test the password.
 
 ## Web Serial and PULSE discovery
 

@@ -1,6 +1,7 @@
 // Station connection loop adapted from geo-tp/ESP32-Bit-Pirate v1.9,
 // src/Services/WifiService.cpp. See LICENSE-ESP32-Bit-Pirate.
 #include "WifiStation.h"
+#include "NetworkList.h"
 
 #include <WiFi.h>
 #include <atomic>
@@ -83,18 +84,57 @@ std::atomic<Scan> scan{Scan::Idle};
 int scanCount;
 int strongest;
 
+NetworkList networks;
+bool profileOnly = false;
+bool haveList = false;
+
+// SSIDs are untrusted input. Escape control bytes, non-ASCII bytes and backslashes
+// so no name can inject terminal sequences or masquerade as a second row.
+String networkPage(unsigned page)
+{
+    if (!haveList) return "[Wi-Fi] Run scan first.\n";
+    if (!networks.size()) return "[Wi-Fi] No named networks seen.\n";
+    if (!page || page > networks.pages())
+        return String("[Wi-Fi] Use nets 1 through ") + networks.pages() + "\n";
+    String out = String("[Wi-Fi] ") + networks.size() + " names | page " + page + "/" + networks.pages() + " | * profile\n";
+    unsigned start = (page-1)*NetworkList::pageSize;
+    for (unsigned i=start; i<networks.size() && i<start+NetworkList::pageSize; ++i) {
+        const auto &row = networks[i];
+        out += std::strcmp(row.name, wifiSsid)==0 ? "* " : "  ";
+        out += String(row.signal) + " dBm  ";
+        for (const char *p=row.name; *p; ++p) {
+            unsigned char c = *p;
+            if (c >= 32 && c <= 126 && c != 92) out += char(c);
+            else {
+                char hex[5];
+                snprintf(hex,sizeof(hex),"\\x%02X",unsigned(c));
+                out += hex;
+            }
+        }
+        out += "\n";
+    }
+    if (page < networks.pages()) out += String("Next: nets ") + (page+1) + "\n";
+    if (scanCount>256) out += "Limited to first 256 results.\n";
+    return out;
+}
+
 void scanTask(void *)
 {
     WiFi.persistent(false);
-    scanCount = WiFi.scanNetworks(false, false, true, 300, 0, wifiSsid[0] ? wifiSsid : nullptr);
+    // Adapted from geo-tp v1.9 WifiService::scanDetailedNetworks.
+    // Use passive discovery and omit unnamed networks.
+    networks.reset();
+    const char *filter = profileOnly && wifiSsid[0] ? wifiSsid : nullptr;
+    scanCount = WiFi.scanNetworks(false, false, true, 300, 0, filter);
     strongest = -1000;
-    if (wifiSsid[0]) {
-        for (int i = 0; i < scanCount && i <= 255; ++i) {
-            if (WiFi.SSID(i) == wifiSsid && WiFi.RSSI(i) > strongest)
-                strongest = WiFi.RSSI(i);
-        }
+    for (int i=0; i<scanCount && i<=255; ++i) {
+        const String name = WiFi.SSID(i);
+        const int signal = WiFi.RSSI(i);
+        if (wifiSsid[0] && name == wifiSsid && signal > strongest) strongest = signal;
+        if (!profileOnly) networks.add(name.c_str(),signal);
     }
     if (scanCount >= 0) WiFi.scanDelete();
+    networks.sort();
     scan = Scan::Done;
     vTaskDelete(nullptr);
 }
@@ -145,7 +185,8 @@ String wifiStationUpdate()
         else if (!wifiSsid[0]) lastScan = String("[Wi-Fi] Visible access points: ") + scanCount + " (no local profile)\n";
         else if (strongest == -1000) lastScan = "[Wi-Fi] Configured network not seen\n";
         else lastScan = String("[Wi-Fi] Configured network visible, strongest signal ") + strongest + " dBm\n";
-        return lastScan;
+        haveList = !profileOnly && scanCount >= 0;
+        return haveList ? lastScan + networkPage(1) : lastScan;
     }
     const State current = state.load();
     if (current == reportedState) return "";
@@ -166,9 +207,16 @@ bool wifiStationCommand(const String &verb, const String &args, String &output)
         output = wifiStationStatus();
         return true;
     }
+    if (verb == "nets" || verb == "networks") {
+        if (scan != Scan::Idle) output = "[Wi-Fi] Scan in progress\n";
+        else if (args.length() > 2 || (args.length() && args != String(args.toInt())))
+            output = "Usage: nets [page]\n";
+        else output = networkPage(args.length() ? args.toInt() : 1);
+        return true;
+    }
     if (verb != "connect" && verb != "disconnect" && verb != "scan") return false;
-    if (verb == "scan" && args.length()) {
-        output = "[Wi-Fi] Use scan without arguments. For BLE use m 13, i, wait for READY, then scan pulse 15.\n";
+    if (verb == "scan" && args.length() && !args.equalsIgnoreCase("profile") && !args.equalsIgnoreCase("all")) {
+        output = "[Wi-Fi] Use scan or scan profile. For BLE use m 13.\n";
         return true;
     }
     if (scan != Scan::Idle) {
@@ -180,6 +228,7 @@ bool wifiStationCommand(const String &verb, const String &args, String &output)
             output = "[Wi-Fi] Wait for the current operation to finish\n";
             return true;
         }
+        profileOnly = args.equalsIgnoreCase("profile");
         scan = Scan::Running;
         if (xTaskCreate(scanTask, "wifi-scan", 6144, nullptr, 1, nullptr) != pdPASS) {
             scan = Scan::Idle;

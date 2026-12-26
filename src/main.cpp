@@ -241,14 +241,14 @@ static bool bleCommand(String cmd) {
 }
 
 static const char *aliases[][2]={{"a","dictionary"},{"c","connect"},{"d","disconnect"},{"e","stop"},{"f","scan"},{"g","characteristics"},{"h","help"},{"i","init"},{"j","manual"},{"k","clear"},{"l","list"},{"m","mode"},{"n","subscribe"},{"p","ping"},{"r","read"},{"s","status"},{"t","history"},{"u","services"},{"v","version"},{"w","write"},{"x","exit"}};
-static constexpr char releaseName[] = "wEXP-32 R01.6.4";
+static constexpr char releaseName[] = "wEXP-32 R01.6.5";
 static const char *modeInfo(int n) {
     switch (n) {
         case 1: return "Home console";
         case 12: return "USB Serial | status, ping";
         case 13: return "BLE | init, status, scan, stop";
-        case 14: return "Wi-Fi | scan, connect, status, diag, disconnect";
-        case 26: return "Station + system status | scan, connect, disconnect";
+        case 14: return "Wi-Fi | scan, nets, connect, status, diag, disconnect";
+        case 26: return "Station + system status | scan, nets, connect, disconnect";
         default: return "Pending";
     }
 }
@@ -301,7 +301,7 @@ static void helpPage(int n) {
         "alias [name] dictionary | j manual | about | v version\ninfo hardware and memory | diag Wi-Fi events\n"
         "k clear | t previous command | p local ping\n");
     if(n==13) append("i then wait for READY | f 15 or f pulse 15 | e stop\n");
-    if(n==14||n==26) append("f passive scan | c [configured SSID] | d disconnect\ndiag shows profile, last scan and station events\n");
+    if(n==14||n==26) append("f scan | nets [page] | scan profile | c connect | d disconnect\ndiag shows profile, last scan and station events\n");
 }
 
 static void manualPage() {
@@ -313,7 +313,7 @@ static void manualPage() {
         "3. Enter i, wait for [BLE] READY, then scan 15.\n"
         "   scan pulse 15 looks for TJ37. It does not pair.\n"
         "   Duration 1-120 seconds, default 30. e stops.\n"
-        "4. m 14 then f checks Wi-Fi visibility. Wait for results.\n"
+        "4. m 14 then f lists networks. * marks your profile.\n   nets 2 shows page 2. scan profile checks only your SSID.\n"
         "   c uses the local build profile. s checks the link.\n"
         "   diag shows station events. d disconnects. Never type passwords.\n"
         "5. m 12 then s checks USB. m 26 then s shows system status.\n"
@@ -409,9 +409,9 @@ static void keyboard(lv_obj_t *s){kb=lv_obj_create(s);style(kb);lv_obj_set_style
 void setup(){
     for(auto &a:aliases) aliasManager.add(a[0],a[1]);
     Serial.begin(115200);
-    Serial.printf("[diag %lu ms] wEXP-32 R01.6.4 diagnostic boot reset_reason=%d\r\n",
+    Serial.printf("[diag %lu ms] wEXP-32 R01.6.5 diagnostic boot reset_reason=%d\r\n",
                   millis(), static_cast<int>(esp_reset_reason()));
-    if(board_p4_display_init()!=ESP_OK)return;if(!lvgl_glue_start(false))return;lv_obj_t *s=lv_scr_act();style(s);lv_obj_clear_flag(s,LV_OBJ_FLAG_SCROLLABLE);auto title=lv_label_create(s);style(title);lv_label_set_text(title,"wEXP-32   R01.6.4");lv_obj_set_pos(title,10,8);toggle=lv_btn_create(s);style(toggle);lv_obj_set_size(toggle,120,30);lv_obj_set_pos(toggle,674,2);auto t=lv_label_create(toggle);lv_obj_center(t);lv_obj_add_event_cb(toggle,[](lv_event_t*){layout(!visible);},LV_EVENT_CLICKED,nullptr);out=lv_textarea_create(s);style(out);lv_obj_set_pos(out,5,34);lv_obj_set_width(out,790);lv_obj_clear_flag(out,LV_OBJ_FLAG_CLICK_FOCUSABLE);lv_obj_set_style_opa(out,LV_OPA_TRANSP,LV_PART_CURSOR);prompt=lv_label_create(s);style(prompt);lv_obj_set_x(prompt,8);lv_label_set_text(prompt,"HIZ>");in=lv_textarea_create(s);style(in);lv_textarea_set_one_line(in,true);lv_obj_set_size(in,680,36);lv_obj_set_x(in,114);lv_obj_set_style_anim_time(in,800,LV_PART_CURSOR);lv_obj_add_event_cb(in,[](lv_event_t*){layout(true);},LV_EVENT_CLICKED,nullptr);keyboard(s);layout(false);append("wEXP-32\nFork of geo-tp ESP32-Bit-Pirate v1.9 (MIT)\n\nP4 / C6 - Remote C5 - Remote Pi\nls -Al | help | manual | alias | about\nTouch the input field to type.\n\n");serialPrompt();}
+    if(board_p4_display_init()!=ESP_OK)return;if(!lvgl_glue_start(false))return;lv_obj_t *s=lv_scr_act();style(s);lv_obj_clear_flag(s,LV_OBJ_FLAG_SCROLLABLE);auto title=lv_label_create(s);style(title);lv_label_set_text(title,"wEXP-32   R01.6.5");lv_obj_set_pos(title,10,8);toggle=lv_btn_create(s);style(toggle);lv_obj_set_size(toggle,120,30);lv_obj_set_pos(toggle,674,2);auto t=lv_label_create(toggle);lv_obj_center(t);lv_obj_add_event_cb(toggle,[](lv_event_t*){layout(!visible);},LV_EVENT_CLICKED,nullptr);out=lv_textarea_create(s);style(out);lv_obj_set_pos(out,5,34);lv_obj_set_width(out,790);lv_obj_clear_flag(out,LV_OBJ_FLAG_CLICK_FOCUSABLE);lv_obj_set_style_opa(out,LV_OPA_TRANSP,LV_PART_CURSOR);prompt=lv_label_create(s);style(prompt);lv_obj_set_x(prompt,8);lv_label_set_text(prompt,"HIZ>");in=lv_textarea_create(s);style(in);lv_textarea_set_one_line(in,true);lv_obj_set_size(in,680,36);lv_obj_set_x(in,114);lv_obj_set_style_anim_time(in,800,LV_PART_CURSOR);lv_obj_add_event_cb(in,[](lv_event_t*){layout(true);},LV_EVENT_CLICKED,nullptr);keyboard(s);layout(false);append("wEXP-32\nFork of geo-tp ESP32-Bit-Pirate v1.9 (MIT)\n\nP4 / C6 - Remote C5 - Remote Pi\nls -Al | help | manual | alias | about\nTouch the input field to type.\n\n");serialPrompt();}
 void loop(){if(!out){delay(100);return;}lvgl_glue_handler();
     String wifiUpdate=wifiStationUpdate();
     bool receivedUpdate = wifiUpdate.length() != 0;

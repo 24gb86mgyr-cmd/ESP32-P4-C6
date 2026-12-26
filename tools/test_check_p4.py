@@ -30,13 +30,13 @@ class ConsoleChecks(unittest.TestCase):
     def test_terminal(self):
         import os
         import pty
-        for patchlevel in (3, 4):
+        for patchlevel in (3, 4, 5):
             with self.subTest(patchlevel=patchlevel):
                 replies = {
                     "\x03": "HIZ> ", "version": "wEXP-32 R01.6."+str(patchlevel),
                     "Ls-Al": "26. WEXP", "ALIAS S": "s = status", "m 14": "WIFI selected",
                     "s": "[Wi-Fi] Disconnected", "x": "HIZ> ",
-                    "scan": "[Wi-Fi] Configured network not seen",
+                    ("scan profile" if patchlevel==5 else "scan"): "[Wi-Fi] Configured network not seen",
                     "c": "[Wi-Fi] Connection failed, status 6",
                     "diag": "[Wi-Fi] Events since connect: association unobserved, IP unobserved\r\n"
                             "[Wi-Fi] Last disconnect reason 201 NO_AP_FOUND\r\nWIFI> ",
@@ -51,7 +51,7 @@ class ConsoleChecks(unittest.TestCase):
                     os.close(a)
                     os.close(b)
                 self.assertEqual(report["Connect command"], "connection failed, status 6")
-                if patchlevel == 4:
+                if patchlevel >= 4:
                     self.assertFalse(report["Association event seen"])
                     self.assertEqual(report["Last recorded disconnect"], "201 NO_AP_FOUND")
                 else:
