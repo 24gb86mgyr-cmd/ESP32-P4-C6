@@ -1,1 +1,206 @@
-See branch docs; apply against blob 023254ba after restore.
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -67,13 +67,18 @@
+ #include "host/ble_hs.h"
+ #include "host/ble_gap.h"
+ #include "freertos/queue.h"
++#include "freertos/semphr.h"
++#include "BleMode13.h"
+ 
+-struct BleLine { char text[512]; };
++struct BleLine { char text[384]; };
+ static QueueHandle_t bleQueue = nullptr;
++static SemaphoreHandle_t bleTableMu = nullptr;
++static BleMode13::Table bleTable{};
+ static std::atomic<bool> bleReady{false};
+ static std::atomic<bool> pulseScan{false};
+ static bool bleStarted = false;
+ static uint8_t ownAddrType;
++static int bleInitRc = 0;
+ 
+ static void bleOutput(const char *text) {
+     BleLine line{};
+@@ -103,40 +108,53 @@
+     if (event->type == BLE_GAP_EVENT_DISC) {
+         const auto &d = event->disc;
+         struct ble_hs_adv_fields fields = {};
+-        int rc = ble_hs_adv_parse_fields(
+-            &fields,d.data,d.length_data);
+-
+-        char name[64] = "<unknown>";
+-        if (!rc && fields.name && fields.name_len) {
+-            size_t n = fields.name_len;
+-            if (n >= sizeof(name)) n = sizeof(name)-1;
+-            memcpy(name,fields.name,n);
+-            name[n] = 0;
+-            for(size_t i=0;i<n;i++)
+-                if(name[i]<32 || name[i]>126) name[i]='?';
+-        }
+-
+-        if (pulseScan && strcmp(name, "TJ37") != 0) return 0;
+-
+-        char b[512];
+-        int pos = snprintf(b,sizeof(b),
+-            "%02X:%02X:%02X:%02X:%02X:%02X\n"
+-            "RSSI=%d NAME=%s\nADV=",
+-            d.addr.val[5],d.addr.val[4],
+-            d.addr.val[3],d.addr.val[2],
+-            d.addr.val[1],d.addr.val[0],
+-            d.rssi,name);
+-
+-        for(int i=0;i<d.length_data &&
+-            pos<(int)sizeof(b)-4;i++)
+-            pos+=snprintf(b+pos,sizeof(b)-pos,
+-                          "%02X",d.data[i]);
+-
+-        snprintf(b+pos,sizeof(b)-pos,"\n\n");
++        const int prc = ble_hs_adv_parse_fields(&fields, d.data, d.length_data);
++
++        const uint8_t *namePtr = nullptr;
++        size_t nameLen = 0;
++        if (prc == 0 && fields.name && fields.name_len) {
++            namePtr = fields.name;
++            nameLen = fields.name_len;
++        }
++
++        char nameTmp[BleMode13::kNameCap];
++        BleMode13::copyName(nameTmp, sizeof nameTmp, namePtr, nameLen);
++
++        if (pulseScan && strcmp(nameTmp, "TJ37") != 0) return 0;
++
++        const uint8_t *a = d.addr.val;
++        if (bleTableMu && xSemaphoreTake(bleTableMu, 0) == pdTRUE) {
++            BleMode13::observe(bleTable, a, d.addr.type, d.rssi, namePtr, nameLen, millis());
++            xSemaphoreGive(bleTableMu);
++        }
++
++        const char *atype = BleMode13::addrTypeStr(d.addr.type);
++        char b[sizeof(BleLine::text)];
++        int pos = snprintf(b, sizeof(b),
++            "%02X:%02X:%02X:%02X:%02X:%02X %s RSSI=%d NAME=%s ADV=",
++            a[5], a[4], a[3], a[2], a[1], a[0], atype, d.rssi,
++            nameTmp[0] ? nameTmp : "<unknown>");
++        if (pos < 0) pos = 0;
++        if ((size_t)pos >= sizeof(b)) { b[sizeof(b)-1]=0; pos=(int)sizeof(b)-1; }
++
++        const int maxHexBytes = 24;
++        const int nhex = d.length_data < maxHexBytes ? d.length_data : maxHexBytes;
++        for (int i = 0; i < nhex && pos < (int)sizeof(b) - 5; ++i) {
++            int w = snprintf(b + pos, sizeof(b) - pos, "%02X", d.data[i]);
++            if (w < 0) break;
++            pos += w;
++        }
++        if (d.length_data > maxHexBytes && pos < (int)sizeof(b) - 4) {
++            int w = snprintf(b + pos, sizeof(b) - pos, "...");
++            if (w > 0) pos += w;
++        }
++        if (pos < (int)sizeof(b) - 2)
++            snprintf(b + pos, sizeof(b) - pos, "\n");
++        b[sizeof(b)-1] = 0;
+         bleOutput(b);
+     }
+ 
+@@ -148,7 +166,7 @@
+     cmd.toLowerCase();
+     if(cmd.startsWith("ble ")) cmd=cmd.substring(4);
+ 
+     if(cmd=="help") {
+-        append("init | status | scan [seconds] | scan pulse [seconds] | stop | exit\n");
++        append("init | status | devices | scan [seconds] | scan pulse [seconds] | stop | exit\n");
+     } else if(cmd=="init") {
+         if(bleStarted) {
+             append("[BLE] Already initialized\n");
+@@ -162,17 +180,32 @@
+             return true;
+         }
+ 
++        if(!bleTableMu)
++            bleTableMu=xSemaphoreCreateMutex();
++        if(!bleTableMu) {
++            append("[BLE] Table mutex allocation failed\n");
++            return true;
++        }
++        if(xSemaphoreTake(bleTableMu, pdMS_TO_TICKS(100))==pdTRUE) {
++            BleMode13::clear(bleTable);
++            xSemaphoreGive(bleTableMu);
++        }
++
+         append("[BLE] Initializing hosted C6 (NimBLE host)...\n");
+         Serial.printf("[diag %lu ms] nimble_port_init begin\r\n", millis());
+         int rc=nimble_port_init();
++        bleInitRc=rc;
+         Serial.printf("[diag %lu ms] nimble_port_init end rc=%d\r\n", millis(), rc);
+ 
+         if(rc) {
+-            append(String("[BLE] INIT FAILED ")+rc+"\n");
++            append(String("[BLE] INIT FAILED rc=")+rc+" (verify C6 Hosted BT image)\n");
+             return true;
+         }
+ 
+         bleStarted=true;
+@@ -183,10 +216,33 @@
+         Serial.printf("[diag %lu ms] NimBLE host task start returned\r\n", millis());
+ 
+     } else if(cmd=="status") {
+-        append(String("[BLE] initialized=")+
+-               (bleStarted?"YES":"NO")+
+-               " ready="+(bleReady?"YES":"NO")+"\n");
+-
++        unsigned n=0, reports=0, df=0, db=0;
++        bool full=false;
++        if(bleTableMu && xSemaphoreTake(bleTableMu, pdMS_TO_TICKS(50))==pdTRUE) {
++            n=bleTable.size; reports=bleTable.reports;
++            df=bleTable.dropped_full; db=bleTable.dropped_bad; full=bleTable.full;
++            xSemaphoreGive(bleTableMu);
++        }
++        append(String("[BLE] initialized=")+(bleStarted?"YES":"NO")+
++               " ready="+(bleReady?"YES":"NO")+
++               " init_rc="+String(bleInitRc)+
++               " addr_type="+String(ownAddrType)+
++               " devices="+String(n)+
++               " reports="+String(reports)+
++               " drop_full="+String(df)+
++               " drop_bad="+String(db)+
++               (full?" FULL":"")+
++               " disc="+(ble_gap_disc_active()?"YES":"NO")+"\n");
++
++    } else if(cmd=="devices" || cmd=="list") {
++        char page[1200];
++        page[0]=0;
++        if(bleTableMu && xSemaphoreTake(bleTableMu, pdMS_TO_TICKS(50))==pdTRUE) {
++            BleMode13::formatList(bleTable, page, sizeof page);
++            xSemaphoreGive(bleTableMu);
++        } else {
++            snprintf(page, sizeof page, "[BLE] devices unavailable\n");
++        }
++        append(String(page));
++
+     } else if(cmd=="scan" || cmd.startsWith("scan ")) {
+         if(!bleReady) {
+             append("[BLE] Run init and wait for READY\n");
+@@ -222,9 +278,16 @@
+             return true;
+         }
+ 
+         // Search scan responses as well as advertisements for the watch name.
++        if (bleTableMu && xSemaphoreTake(bleTableMu, pdMS_TO_TICKS(50)) == pdTRUE) {
++            BleMode13::clear(bleTable);
++            xSemaphoreGive(bleTableMu);
++        }
+         struct ble_gap_disc_params params = {};
+         params.passive = !pulse;
+         params.filter_duplicates = 1;
++        params.limited = 0;
++        params.filter_policy = 0;
+         pulseScan = pulse;
+         const int rc = ble_gap_disc(ownAddrType, seconds * 1000, &params, bleEvent, nullptr);
+         append(String(pulse ? "[BLE] PULSE/TJ37 SCAN rc=" : "[BLE] SCAN rc=") + rc + "\n");
+@@ -246,7 +309,7 @@
+     switch (n) {
+         case 1: return "Home console";
+         case 12: return "USB Serial | status, ping";
+-        case 13: return "BLE | init, status, scan, stop";
++        case 13: return "BLE | init, status, devices, scan, stop";
+         case 14: return "Wi-Fi | setup, c, scan, nets, status, diag, stop";
+         case 26: return "Station + system status | setup, c, scan, nets, stop";
+         default: return "Pending";
