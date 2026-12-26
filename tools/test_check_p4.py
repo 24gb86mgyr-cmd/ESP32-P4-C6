@@ -5,6 +5,11 @@ import check_p4 as check
 
 
 class ConsoleChecks(unittest.TestCase):
+    def test_missing_profile(self):
+        for hint in ("", ". Type setup, enter SSID and password on touchscreen, then c."):
+            data = ("[Wi-Fi] No local Wi-Fi profile configured" + hint + "\r\n").encode()
+            self.assertRegex(data, check.LINK)
+
     def test_scan(self):
         for msg, result in [
             ("Configured network not seen", "completed"),

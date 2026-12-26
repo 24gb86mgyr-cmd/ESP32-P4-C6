@@ -43,13 +43,13 @@ def main():
         build = [pio, "run", "-e", "jc4880p4"]
         subprocess.run(build, cwd=root, check=True)
         image = (root/".pio/build/jc4880p4/firmware.bin").read_bytes()
-        required = [b"wEXP-32 R01.6.6"]
+        required = [b"wEXP-32 R01.6.7"]
         if not args.no_profile:
             required.extend([ssid+b"\0", password+b"\0"])
         if not all(token in image for token in required):
             raise SystemExit("Image or profile mismatch. No upload.")
-        print("R01.6.6 verified. No built-in profile." if args.no_profile else
-              "R01.6.6 and profile bytes verified. The image contains the password.")
+        print("R01.6.7 verified. No built-in profile." if args.no_profile else
+              "R01.6.7 and profile bytes verified. The image contains the password.")
         if not args.port:
             print("Build check only. Temporary image will be removed.")
             return
