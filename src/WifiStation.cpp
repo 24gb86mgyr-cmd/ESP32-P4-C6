@@ -48,6 +48,7 @@ enum class State { Idle, Connecting, Connected, Failed, Disconnecting, Disconnec
 std::atomic<State> state{State::Idle};
 std::atomic<int> lastResult{WL_IDLE_STATUS};
 State reportedState = State::Idle;
+std::atomic<bool> stopPending{false};
 
 // Event callbacks run on the network task. Never touch LVGL or Serial there.
 // Freeze the observations before issuing our own disconnect on timeout.
@@ -93,7 +94,7 @@ bool connectStation(const std::string &ssid, const std::string &password, unsign
     }
 
     unsigned long startAttemptTime = millis();
-    while (WiFi.status() != WL_CONNECTED && millis() - startAttemptTime < timeoutMs) {
+    while (!stopPending && WiFi.status() != WL_CONNECTED && millis() - startAttemptTime < timeoutMs) {
         delay(100);
     }
 
@@ -150,6 +151,8 @@ String networkPage(unsigned page)
 void scanTask(void *)
 {
     WiFi.persistent(false);
+    // scanNetworks enables STA even if connectStation has never run.
+    WiFi.setAutoReconnect(false);
     // Adapted from geo-tp v1.9 WifiService::scanDetailedNetworks.
     // Use passive discovery and omit unnamed networks.
     networks.reset();
@@ -174,7 +177,9 @@ void wifiTask(void *)
         state = connectStation(active.ssid, active.password, 15000) ? State::Connected : State::Failed;
     } else {
         recording = false;
-        state = WiFi.disconnect(false) ? State::Idle : State::DisconnectFailed;
+        // A hosted STA can be retrying even when our profile state is Idle.
+        WiFi.setAutoReconnect(false);
+        state = WiFi.enableSTA(false) ? State::Idle : State::DisconnectFailed;
     }
     vTaskDelete(nullptr);
 }
@@ -197,7 +202,7 @@ void wifiLoadProfile()
 bool wifiCanChangeProfile()
 {
     const State s = state.load();
-    return scan == Scan::Idle && (s == State::Idle || s == State::Failed);
+    return !stopPending && scan == Scan::Idle && (s == State::Idle || s == State::Failed);
 }
 
 static void resetEvidence()
@@ -292,6 +297,20 @@ String wifiStationStatus()
 
 String wifiStationUpdate()
 {
+    // Only the console schedules workers. Never tear down STA underneath
+    // a synchronous scan or while begin() is using the hosted transport.
+    if (stopPending) {
+        if (scan == Scan::Running || state == State::Connecting) return "";
+        if (scan == Scan::Done) {
+            scan = Scan::Idle;
+            haveList = false;
+            lastScan = "[Wi-Fi] Scan discarded on stop\n";
+        }
+        stopPending = false;
+        String result;
+        wifiStationCommand("disconnect", "", result);
+        return result;
+    }
     if (scan == Scan::Done) {
         scan = Scan::Idle;
         if (scanCount < 0) lastScan = String("[Wi-Fi] Scan failed, rc=") + scanCount + "\n";
@@ -331,7 +350,17 @@ bool wifiStationCommand(const String &verb, const String &args, String &output)
         else output = networkPage(args.length() ? args.toInt() : 1);
         return true;
     }
-    if (verb != "connect" && verb != "disconnect" && verb != "scan") return false;
+    const bool stopping = verb == "disconnect" || verb == "stop";
+    if (verb != "connect" && !stopping && verb != "scan") return false;
+    if (stopping && args.length()) {
+        output = "[Wi-Fi] Use stop or d without arguments.\n";
+        return true;
+    }
+    if (stopPending || (stopping && (scan != Scan::Idle || state == State::Connecting))) {
+        stopPending = true;
+        output = "[Wi-Fi] Stop requested. Waiting for radio worker.\n";
+        return true;
+    }
     if (verb == "scan" && args.length() && !args.equalsIgnoreCase("profile") && !args.equalsIgnoreCase("all")) {
         output = "[Wi-Fi] Use scan or scan profile. For BLE use m 13.\n";
         return true;
@@ -357,12 +386,12 @@ bool wifiStationCommand(const String &verb, const String &args, String &output)
     }
 
     const bool connecting = verb == "connect";
-    if ((!connecting && args.length()) || (connecting && args.length() && args != active.ssid)) {
-        output = "[Wi-Fi] Use c or c <configured SSID>. Use d to disconnect.\n";
+    if (connecting && !active.ssid[0]) {
+        output = "[Wi-Fi] No local Wi-Fi profile configured. Type setup, enter SSID and password on touchscreen, then c.\n";
         return true;
     }
-    if (connecting && !active.ssid[0]) {
-        output = "[Wi-Fi] No local Wi-Fi profile configured\n";
+    if (connecting && args.length() && args != active.ssid) {
+        output = "[Wi-Fi] Use c alone. To change networks type setup. Never enter a password after c.\n";
         return true;
     }
 
@@ -371,8 +400,7 @@ bool wifiStationCommand(const String &verb, const String &args, String &output)
         output = "[Wi-Fi] An operation is already running\n";
         return true;
     }
-    if ((!connecting && previous == State::Idle) ||
-        (connecting && previous == State::Connected && WiFi.status() == WL_CONNECTED)) {
+    if (connecting && previous == State::Connected && WiFi.status() == WL_CONNECTED) {
         output = wifiStationStatus();
         return true;
     }

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""WEXP R01.6.3 through R01.6.6. Diagnostics only. ATHENA recommends a follow-up check."""
+"""WEXP R01.6.3 through R01.6.7. Diagnostics only. ATHENA recommends a follow-up check."""
 import argparse, glob, http.client, json, os, re, select, shutil, subprocess
 import sys, termios, time, tty
 
 
-TARGETS = ("wEXP-32 R01.6.3", "wEXP-32 R01.6.4", "wEXP-32 R01.6.5", "wEXP-32 R01.6.6")
+TARGETS = ("wEXP-32 R01.6.3", "wEXP-32 R01.6.4", "wEXP-32 R01.6.5", "wEXP-32 R01.6.6", "wEXP-32 R01.6.7")
 
 def athena(report):
     # Constrain both the request and the displayed advice. Never forward serial text.
@@ -49,7 +49,7 @@ def exchange(fd,cmd,pattern,timeout=4):
     return data
 
 SCAN=rb'\[Wi-Fi\] (?:Configured network (?:visible, strongest signal -?\d+ dBm|not seen)|Visible access points: \d+ \(no local profile\)|Scan failed, rc=-?\d+|Could not start scan worker|Wait for the current operation to finish|Scan in progress)\r?\n'
-LINK=rb'\[Wi-Fi\] (?:Connected, IP [\d.]+|Connection failed, status -?\d+|No local Wi-Fi profile configured|Disconnected|Link dropped|Could not start worker|Scan in progress|An operation is already running|Disconnect failed)\r?\n'
+LINK=rb'\[Wi-Fi\] (?:Connected, IP [\d.]+|Connection failed, status -?\d+|No local Wi-Fi profile configured(?:\. Type setup[^\r\n]*)?|Disconnected|Link dropped|Could not start worker|Scan in progress|An operation is already running|Disconnect failed)\r?\n'
 
 def scan_result(data,r):
     if re.search(SCAN,data) and (b"Configured network visible" in data or b"Configured network not seen" in data):
@@ -178,7 +178,7 @@ def choose_port():
 
 def main():
     os.umask(0o077)
-    parser=argparse.ArgumentParser(description="Check WEXP R01.6.3 through R01.6.6. Default runs diagnostics only.")
+    parser=argparse.ArgumentParser(description="Check WEXP R01.6.3 through R01.6.7. Default runs diagnostics only.")
     parser.add_argument("--connect",action="store_true",help="try stored profile if disconnected after scan completion or reported scan error")
     parser.add_argument("--offline",action="store_true",help="skip local Ollama review")
     args=parser.parse_args()
