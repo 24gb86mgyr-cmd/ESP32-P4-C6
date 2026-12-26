@@ -180,11 +180,9 @@ static bool bleCommand(String cmd) {
         Serial.printf("[diag %lu ms] NimBLE host task start returned\r\n", millis());
 
     } else if(cmd=="status") {
-        Serial.printf("[diag %lu ms] Mode 13 status output begin\r\n", millis());
         append(String("[BLE] initialized=")+
                (bleStarted?"YES":"NO")+
                " ready="+(bleReady?"YES":"NO")+"\n");
-        Serial.printf("[diag %lu ms] Mode 13 status output end\r\n", millis());
 
     } else if(cmd=="scan" || cmd.startsWith("scan ")) {
         if(!bleReady) {
@@ -243,13 +241,13 @@ static bool bleCommand(String cmd) {
 }
 
 static const char *aliases[][2]={{"a","dictionary"},{"c","connect"},{"d","disconnect"},{"e","stop"},{"f","scan"},{"g","characteristics"},{"h","help"},{"i","init"},{"j","manual"},{"k","clear"},{"l","list"},{"m","mode"},{"n","subscribe"},{"p","ping"},{"r","read"},{"s","status"},{"t","history"},{"u","services"},{"v","version"},{"w","write"},{"x","exit"}};
-static constexpr char releaseName[] = "wEXP-32 R01.6.3";
+static constexpr char releaseName[] = "wEXP-32 R01.6.4";
 static const char *modeInfo(int n) {
     switch (n) {
         case 1: return "Home console";
         case 12: return "USB Serial | status, ping";
         case 13: return "BLE | init, status, scan, stop";
-        case 14: return "Wi-Fi | scan, connect, status, disconnect";
+        case 14: return "Wi-Fi | scan, connect, status, diag, disconnect";
         case 26: return "Station + system status | scan, connect, disconnect";
         default: return "Pending";
     }
@@ -300,10 +298,10 @@ static void dictionary(String query) {
 static void helpPage(int n) {
     append(String("HELP | ")+modes[n-1]+" | "+modeInfo(n)+"\n"
         "ls -Al modes | m N select | x home | s status\n"
-        "alias [name] dictionary | j manual | about | v version\n"
+        "alias [name] dictionary | j manual | about | v version\ninfo hardware and memory | diag Wi-Fi events\n"
         "k clear | t previous command | p local ping\n");
     if(n==13) append("i then wait for READY | f 15 or f pulse 15 | e stop\n");
-    if(n==14||n==26) append("f passive scan | c [configured SSID] | d disconnect\n");
+    if(n==14||n==26) append("f passive scan | c [configured SSID] | d disconnect\ndiag shows profile, last scan and station events\n");
 }
 
 static void manualPage() {
@@ -317,7 +315,7 @@ static void manualPage() {
         "   Duration 1-120 seconds, default 30. e stops.\n"
         "4. m 14 then f checks Wi-Fi visibility. Wait for results.\n"
         "   c uses the local build profile. s checks the link.\n"
-        "   d disconnects. Never type a password here.\n"
+        "   diag shows station events. d disconnects. Never type passwords.\n"
         "5. m 12 then s checks USB. m 26 then s shows system status.\n"
         "6. x returns home. alias lists shortcuts. k clears output.\n"
         "Commands ignore case. Wi-Fi names retain case.\n");
@@ -358,6 +356,18 @@ static void execute(String cmd,bool fromUSB=false){
      else append("Usage: help [mode number or name]\n");
  }
  else if(verb=="version"||verb=="ver")append(String(releaseName)+"\n");
+ else if(verb=="info" || verb=="sysinfo"){
+     String details=String(releaseName)+" | "+ESP.getChipModel()+"\n";
+     details+="CPU "+String(ESP.getCpuFreqMHz())+" MHz | uptime "+String(millis()/1000)+" s\n";
+     details+="Flash "+String(ESP.getFlashChipSize()/1024)+" KiB | app "+String(ESP.getSketchSize()/1024)+" KiB\n";
+     details+="Heap free "+String(ESP.getFreeHeap())+" B | minimum "+String(ESP.getMinFreeHeap())+" B\n";
+     details+="PSRAM free "+String(ESP.getFreePsram()/1024)+" KiB\n";
+     append(details);
+ }
+ else if(verb=="diag"||verb=="diagnostics"){
+     wifiStationCommand(verb,args,modeOutput);
+     append(modeOutput);
+ }
  else if(verb=="about")append(String(releaseName)+"\n"
      "Night Heron | WEXP-32 | Guition JC4880P443C_I_W\n"
      "Based on geo-tp ESP32-Bit-Pirate v1.9\n"
@@ -399,9 +409,9 @@ static void keyboard(lv_obj_t *s){kb=lv_obj_create(s);style(kb);lv_obj_set_style
 void setup(){
     for(auto &a:aliases) aliasManager.add(a[0],a[1]);
     Serial.begin(115200);
-    Serial.printf("[diag %lu ms] wEXP-32 R01.6.3 diagnostic boot reset_reason=%d\r\n",
+    Serial.printf("[diag %lu ms] wEXP-32 R01.6.4 diagnostic boot reset_reason=%d\r\n",
                   millis(), static_cast<int>(esp_reset_reason()));
-    if(board_p4_display_init()!=ESP_OK)return;if(!lvgl_glue_start(false))return;lv_obj_t *s=lv_scr_act();style(s);lv_obj_clear_flag(s,LV_OBJ_FLAG_SCROLLABLE);auto title=lv_label_create(s);style(title);lv_label_set_text(title,"wEXP-32   R01.6.3");lv_obj_set_pos(title,10,8);toggle=lv_btn_create(s);style(toggle);lv_obj_set_size(toggle,120,30);lv_obj_set_pos(toggle,674,2);auto t=lv_label_create(toggle);lv_obj_center(t);lv_obj_add_event_cb(toggle,[](lv_event_t*){layout(!visible);},LV_EVENT_CLICKED,nullptr);out=lv_textarea_create(s);style(out);lv_obj_set_pos(out,5,34);lv_obj_set_width(out,790);lv_obj_clear_flag(out,LV_OBJ_FLAG_CLICK_FOCUSABLE);lv_obj_set_style_opa(out,LV_OPA_TRANSP,LV_PART_CURSOR);prompt=lv_label_create(s);style(prompt);lv_obj_set_x(prompt,8);lv_label_set_text(prompt,"HIZ>");in=lv_textarea_create(s);style(in);lv_textarea_set_one_line(in,true);lv_obj_set_size(in,680,36);lv_obj_set_x(in,114);lv_obj_set_style_anim_time(in,800,LV_PART_CURSOR);lv_obj_add_event_cb(in,[](lv_event_t*){layout(true);},LV_EVENT_CLICKED,nullptr);keyboard(s);layout(false);append("wEXP-32\nFork of geo-tp ESP32-Bit-Pirate v1.9 (MIT)\n\nP4 / C6 - Remote C5 - Remote Pi\nls -Al | help | manual | alias | about\nTouch the input field to type.\n\n");serialPrompt();}
+    if(board_p4_display_init()!=ESP_OK)return;if(!lvgl_glue_start(false))return;lv_obj_t *s=lv_scr_act();style(s);lv_obj_clear_flag(s,LV_OBJ_FLAG_SCROLLABLE);auto title=lv_label_create(s);style(title);lv_label_set_text(title,"wEXP-32   R01.6.4");lv_obj_set_pos(title,10,8);toggle=lv_btn_create(s);style(toggle);lv_obj_set_size(toggle,120,30);lv_obj_set_pos(toggle,674,2);auto t=lv_label_create(toggle);lv_obj_center(t);lv_obj_add_event_cb(toggle,[](lv_event_t*){layout(!visible);},LV_EVENT_CLICKED,nullptr);out=lv_textarea_create(s);style(out);lv_obj_set_pos(out,5,34);lv_obj_set_width(out,790);lv_obj_clear_flag(out,LV_OBJ_FLAG_CLICK_FOCUSABLE);lv_obj_set_style_opa(out,LV_OPA_TRANSP,LV_PART_CURSOR);prompt=lv_label_create(s);style(prompt);lv_obj_set_x(prompt,8);lv_label_set_text(prompt,"HIZ>");in=lv_textarea_create(s);style(in);lv_textarea_set_one_line(in,true);lv_obj_set_size(in,680,36);lv_obj_set_x(in,114);lv_obj_set_style_anim_time(in,800,LV_PART_CURSOR);lv_obj_add_event_cb(in,[](lv_event_t*){layout(true);},LV_EVENT_CLICKED,nullptr);keyboard(s);layout(false);append("wEXP-32\nFork of geo-tp ESP32-Bit-Pirate v1.9 (MIT)\n\nP4 / C6 - Remote C5 - Remote Pi\nls -Al | help | manual | alias | about\nTouch the input field to type.\n\n");serialPrompt();}
 void loop(){if(!out){delay(100);return;}lvgl_glue_handler();
     String wifiUpdate=wifiStationUpdate();
     bool receivedUpdate = wifiUpdate.length() != 0;

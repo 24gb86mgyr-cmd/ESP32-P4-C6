@@ -17,7 +17,22 @@ The STA connection loop in `src/WifiStation.cpp` is adapted from [WifiService.cp
 
 Original project by [geo-tp and contributors](https://github.com/geo-tp/ESP32-Bit-Pirate/releases/tag/v1.9), MIT. The P4 build compiles the original [AliasManager and CommandHistoryManager sources and headers](https://github.com/geo-tp/ESP32-Bit-Pirate/tree/v1.9/src/Managers) unchanged in `src/Managers`. The P4 adapter normalizes command words, redacts connection arguments before history storage, and shares the dispatcher between touchscreen and Web Serial. The browser runs geo-tp’s hosted terminal directly.
 
-## Terminal quick reference · R01.6.3
+## R01.6.4 station diagnostics
+
+An SSID is the Wi-Fi network name. Association means the station joined the access point at the link layer. The IP event indicates that the station obtained a network address. The driver may report a disconnect reason separately from Arduino station status.
+
+1. Enter `info` for the running firmware, chip, memory, and uptime.
+2. Enter `m 14`, then `scan`. Wait for the result before issuing another radio command.
+3. Enter `c` and wait for the connection result. Use `diag` on USB or the touchscreen to review the most recent scan and station events. The last scan remains in memory until another scan or reboot.
+4. Status 6 means disconnected. A missing reason means no reason was captured. Association and IP observations describe events since the last connection request. Check `s` for the current link. The diagnostics do not independently prove the C6 firmware version or identify a bad password.
+
+### Mac checks and private builds
+
+Close other serial monitors first. With Python 3, run `python3 tools/check_p4.py --connect` from this checkout to check installed R01.6.3 or R01.6.4. It switches to Wi-Fi mode, scans, tries the stored station profile if disconnected and the scan finished or reported an error, and returns to HIZ on normal completion. Omit `--connect` to skip the connection attempt. Use `--offline` to skip optional advice from local Ollama model `athena:latest`. The model receives diagnostic labels only. Run `python3 tools/test_check_p4.py` for host tests.
+
+With PlatformIO installed, `python3 tools/build_mac.py` verifies a temporary private R01.6.4 build and removes the image. To build and offer upload, supply `--port` followed by the current P4 device path. The helper prompts for the SSID and passphrase, checks the image for the version and profile bytes, and requires typing `FLASH` before upload. Firmware contains the password. Keep it private and rebuild after password changes. USB ports may change on reboot.
+
+## Terminal quick reference · R01.6.4
 
 | Input | Result |
 | --- | --- |
@@ -59,7 +74,7 @@ Enter `m 13`, then `i`, and wait for `[BLE] READY`. Run `scan pulse 15` to look 
 | 1 HiZ | Terminal startup, mode navigation, help, aliases, and status |
 | 12 USB | Native USB serial console, status, version, and local ping |
 | 13 Bluetooth | Hosted NimBLE initialization, status, passive discovery, and targeted PULSE discovery. Hardware validation pending |
-| 14 Wi-Fi | Hosted STA connect, disconnect, and status code. Hardware validation pending |
+| 14 Wi-Fi | Passive scan, hosted STA connect and disconnect, status, and event diagnostics. Hardware validation pending |
 | 26 WEXP | Hosted STA control and transport status. C5 and Pi backends pending |
 | 2–11, 15–18 | Menu entries. The upstream bus, display, USB, and other peripheral handlers need a P4 transport and verified pins before use |
 | 19–24 | Menu entries. Sub-GHz, RFID, RF24, FM, cellular, and LoRa need their corresponding peripherals or an expander backend |
