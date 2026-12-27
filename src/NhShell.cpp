@@ -2,6 +2,7 @@
 #include "NhShell.h"
 
 #include <Arduino.h>
+#include <cstdio>
 
 namespace {
 
@@ -72,26 +73,46 @@ void on_home(lv_event_t *e) {
   nh_shell_show_home();
 }
 
-lv_obj_t *make_card(lv_obj_t *parent, const CardDef &def, lv_event_cb_t cb) {
+// Fixed positions keep text inside the 800x480 landscape display.
+lv_obj_t *label_at(lv_obj_t *parent, const char *text, int x, int y,
+                   const lv_font_t *font, uint32_t color) {
+  lv_obj_t *label = lv_label_create(parent);
+  lv_obj_set_style_text_font(label, font, 0);
+  lv_obj_set_style_text_color(label, lv_color_hex(color), 0);
+  lv_label_set_text(label, text);
+  lv_obj_set_pos(label, x, y);
+  return label;
+}
+
+lv_obj_t *make_card(lv_obj_t *parent, const CardDef &def, lv_event_cb_t cb,
+                    int x, int y, unsigned index) {
   lv_obj_t *btn = lv_btn_create(parent);
   style_card(btn);
-  lv_obj_set_size(btn, 230, 110);
-  if (def.live && cb)
-    lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, nullptr);
-  else
-    lv_obj_add_state(btn, LV_STATE_DISABLED);
+  lv_obj_set_size(btn, 248, 142);
+  lv_obj_set_pos(btn, x, y);
+  lv_obj_set_style_pad_all(btn, 0, 0);
+  lv_obj_set_style_radius(btn, 10, 0);
+  lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
+  lv_obj_set_style_bg_color(btn, lv_color_hex(def.live ? 0x09271b : 0x08150f), 0);
+  lv_obj_set_style_border_color(btn, lv_color_hex(def.live ? 0x36ff98 : 0x24563c), 0);
+  lv_obj_set_style_border_width(btn, def.live ? 2 : 1, 0);
+  if (def.live && cb) lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, nullptr);
+  else lv_obj_clear_flag(btn, LV_OBJ_FLAG_CLICKABLE);
 
-  lv_obj_t *t = lv_label_create(btn);
-  lv_label_set_text(t, def.id);
-  lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 12);
-
-  lv_obj_t *d = lv_label_create(btn);
-  lv_label_set_text(d, def.detail);
-  lv_obj_align(d, LV_ALIGN_CENTER, 0, 8);
-
-  lv_obj_t *st = lv_label_create(btn);
-  lv_label_set_text(st, def.live ? "LOCAL / READY" : "PENDING");
-  lv_obj_align(st, LV_ALIGN_BOTTOM_MID, 0, -10);
+  char number[8];
+  snprintf(number, sizeof(number), "%02u", index + 1);
+  label_at(btn, number, 14, 10, &lv_font_unscii_8, def.live ? 0x8bffc1 : 0x579575);
+  label_at(btn, def.live ? "READY" : "PENDING", 158, 10, &lv_font_unscii_8,
+           def.live ? 0x8bffc1 : 0x579575);
+  label_at(btn, def.id, 14, 37, &lv_font_montserrat_20,
+           def.live ? 0x9dffc7 : 0x79bb94);
+  // Short descriptions fit even at the largest supported font size.
+  static const char *const captions[] = {
+      "wEXP-32 terminal", "Mode 13", "Station settings", "Radio tools",
+      "Backend links", "Device information"
+  };
+  label_at(btn, captions[index], 14, 70, &lv_font_montserrat_14, 0x83ad93);
+  if (def.live) label_at(btn, "TAP TO OPEN  >", 14, 110, &lv_font_unscii_8, 0x36ff98);
   return btn;
 }
 
@@ -156,41 +177,32 @@ extern "C" void nh_shell_install(lv_obj_t *screen, lv_obj_t *title, lv_obj_t *to
   lv_obj_set_size(home_root, 800, 480);
   lv_obj_set_pos(home_root, 0, 0);
   lv_obj_set_style_bg_color(home_root, lv_color_hex(0x020906), 0);
+  lv_obj_set_style_bg_opa(home_root, LV_OPA_COVER, 0);
   lv_obj_set_style_border_width(home_root, 0, 0);
-  lv_obj_set_style_pad_all(home_root, 12, 0);
+  lv_obj_set_style_radius(home_root, 0, 0);
+  lv_obj_set_style_pad_all(home_root, 0, 0);
   lv_obj_clear_flag(home_root, LV_OBJ_FLAG_SCROLLABLE);
 
-  lv_obj_t *hdr = lv_label_create(home_root);
-  lv_obj_set_style_text_color(hdr, lv_color_hex(0x36ff98), 0);
-  lv_obj_set_style_text_font(hdr, &lv_font_unscii_16, 0);
-  lv_label_set_text(hdr, "NIGHT HERON  /  P4+C6");
-  lv_obj_set_pos(hdr, 8, 6);
+  label_at(home_root, "NIGHT HERON", 18, 10, &lv_font_montserrat_26, 0x62ff9c);
+  label_at(home_root, "P4 + C6", 680, 18, &lv_font_unscii_16, 0x65bd86);
+  label_at(home_root, "MODULE SELECT", 20, 46, &lv_font_unscii_8, 0x579575);
+  lv_obj_t *rule = lv_obj_create(home_root);
+  lv_obj_set_pos(rule, 16, 67);
+  lv_obj_set_size(rule, 768, 2);
+  lv_obj_set_style_bg_color(rule, lv_color_hex(0x24563c), 0);
+  lv_obj_set_style_bg_opa(rule, LV_OPA_COVER, 0);
+  lv_obj_set_style_border_width(rule, 0, 0);
+  lv_obj_clear_flag(rule, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_clear_flag(rule, LV_OBJ_FLAG_CLICKABLE);
 
-  lv_obj_t *sub = lv_label_create(home_root);
-  lv_obj_set_style_text_color(sub, lv_color_hex(0x31885b), 0);
-  lv_obj_set_style_text_font(sub, &lv_font_unscii_16, 0);
-  lv_label_set_text(sub, "Carousel  |  TERMINAL = wEXP-32");
-  lv_obj_set_pos(sub, 8, 32);
+  for (unsigned i = 0; i < kCardCount; ++i) {
+    make_card(home_root, kCards[i], i == 0 ? on_open_terminal : nullptr,
+              16 + (i % 3) * 260, 82 + (i / 3) * 154, i);
+  }
 
-  lv_obj_t *c0 = make_card(home_root, kCards[0], on_open_terminal);
-  lv_obj_set_pos(c0, 20, 70);
-  lv_obj_t *c1 = make_card(home_root, kCards[1], nullptr);
-  lv_obj_set_pos(c1, 270, 70);
-  lv_obj_t *c2 = make_card(home_root, kCards[2], nullptr);
-  lv_obj_set_pos(c2, 520, 70);
-
-  lv_obj_t *c3 = make_card(home_root, kCards[3], nullptr);
-  lv_obj_set_pos(c3, 20, 200);
-  lv_obj_t *c4 = make_card(home_root, kCards[4], nullptr);
-  lv_obj_set_pos(c4, 270, 200);
-  lv_obj_t *c5 = make_card(home_root, kCards[5], nullptr);
-  lv_obj_set_pos(c5, 520, 200);
-
-  lv_obj_t *foot = lv_label_create(home_root);
-  lv_obj_set_style_text_color(foot, lv_color_hex(0x31885b), 0);
-  lv_obj_set_style_text_font(foot, &lv_font_unscii_16, 0);
-  lv_label_set_text(foot, "HOME returns here  |  PENDING = not live  |  R01.6.7 Terminal");
-  lv_obj_set_pos(foot, 8, 440);
+  label_at(home_root, "HOME  /  Return to modules", 18, 420,
+           &lv_font_montserrat_14, 0x579575);
+  label_at(home_root, "wEXP-32", 680, 420, &lv_font_unscii_16, 0x65bd86);
 
   installed = true;
   nh_shell_show_home();
