@@ -7,7 +7,7 @@ import shutil
 
 repo = Path(sys.argv[1]).resolve()
 target = Path.cwd()
-ref = "argus/p4-touch-recovery"
+ref = "FETCH_HEAD"
 paths = (
     "vendor/guition-bsp/src/board_p4.c",
     "lib/esp_lcd_touch_gt911/esp_lcd_touch_gt911.c",
