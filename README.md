@@ -97,6 +97,10 @@ Enter `m 13`, then `i`, and wait for `[BLE] READY`. Run `scan pulse 15` to look 
 
 ## Module status
 
+See the [capability matrix](docs/WEXP-CAPABILITY-MATRIX.md) for all 26
+modes, implementation evidence, transport dependencies and verification gaps.
+Mode registration alone does not establish protocol support.
+
 | Modes | P4 implementation |
 | --- | --- |
 | 1 HiZ | Terminal startup, mode navigation, help, aliases, and status |
