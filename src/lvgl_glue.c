@@ -79,6 +79,7 @@ static void touch_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
     bool pressed = false;
     board_p4_touch_read(&px, &py, &pressed);
 
+    static bool was_pressed = false;
     if (pressed) {
         /* sw_rotate is OFF, so we map raw NATIVE coords (480x800 portrait) into
          * LOGICAL landscape (800x480) with the SAME rotation the PPA applies to
@@ -96,10 +97,13 @@ static void touch_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
 
         if (lx < 0) lx = 0; else if (lx >= LV_HOR) lx = LV_HOR - 1;
         if (ly < 0) ly = 0; else if (ly >= LV_VER) ly = LV_VER - 1;
+        if (!was_pressed) ESP_LOGI(TAG, "touch raw=(%d,%d) logical=(%d,%d)", px, py, lx, ly);
+        was_pressed = true;
         data->point.x = lx;
         data->point.y = ly;
         data->state   = LV_INDEV_STATE_PRESSED;
     } else {
+        was_pressed = false;
         data->state = LV_INDEV_STATE_RELEASED;
     }
 }
