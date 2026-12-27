@@ -1,5 +1,6 @@
 // Night Heron Home shell — JANUS. Keeps R01.6.x Terminal intact as module 0.
 #include "NhShell.h"
+#include "nh_port/NhPanel.h"
 
 #include <Arduino.h>
 #include <cstdio>
@@ -66,6 +67,10 @@ void set_term_hidden(bool hidden) {
 void on_open_terminal(lv_event_t *e) {
   LV_UNUSED(e);
   nh_shell_open_terminal();
+}
+
+void on_open_module(lv_event_t *e) {
+  nhPanelOpen(static_cast<unsigned>(reinterpret_cast<uintptr_t>(lv_event_get_user_data(e))));
 }
 
 void on_home(lv_event_t *e) {
@@ -142,13 +147,13 @@ lv_obj_t *make_card(lv_obj_t *parent, const CardDef &def, lv_event_cb_t cb,
   lv_obj_set_style_shadow_color(btn, lv_color_hex(accents[index]), 0);
   lv_obj_set_style_shadow_width(btn, def.live ? 12 : 6, 0);
   lv_obj_set_style_shadow_opa(btn, LV_OPA_20, 0);
-  if (def.live && cb) lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, nullptr);
+  if (cb) lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, reinterpret_cast<void *>(uintptr_t(index)));
   else lv_obj_clear_flag(btn, LV_OBJ_FLAG_CLICKABLE);
 
   char number[8];
   snprintf(number, sizeof(number), "%02u", index + 1);
   label_at(btn, number, 14, 10, &lv_font_unscii_8, def.live ? 0x8bffc1 : 0x579575);
-  label_at(btn, def.live ? "READY" : "PENDING", 158, 10, &lv_font_unscii_8,
+  label_at(btn, def.live ? "READY" : cb ? "OPEN" : "PENDING", 158, 10, &lv_font_unscii_8,
            def.live ? 0x8bffc1 : 0x579575);
   label_at(btn, def.id, 14, 37, &lv_font_montserrat_20,
            accents[index]);
@@ -159,7 +164,7 @@ lv_obj_t *make_card(lv_obj_t *parent, const CardDef &def, lv_event_cb_t cb,
   };
   label_at(btn, captions[index], 14, 82, &lv_font_montserrat_14, 0x83ad93);
   neon_icon(btn, index);
-  if (def.live) label_at(btn, "TAP TO OPEN  >", 14, 110, &lv_font_unscii_8, 0x36ff98);
+  if (cb) label_at(btn, "TAP TO OPEN  >", 14, 110, &lv_font_unscii_8, 0x36ff98);
   return btn;
 }
 
@@ -183,6 +188,7 @@ extern "C" bool nh_shell_card_live(unsigned index) {
 
 extern "C" void nh_shell_show_home(void) {
   if (!installed || !home_root) return;
+  nhPanelDeactivate();
   set_term_hidden(true);
   lv_obj_clear_flag(home_root, LV_OBJ_FLAG_HIDDEN);
   terminal_visible = false;
@@ -191,6 +197,7 @@ extern "C" void nh_shell_show_home(void) {
 
 extern "C" void nh_shell_open_terminal(void) {
   if (!installed || !home_root) return;
+  nhPanelDeactivate();
   lv_obj_add_flag(home_root, LV_OBJ_FLAG_HIDDEN);
   set_term_hidden(false);
   if (term_kb) lv_obj_add_flag(term_kb, LV_OBJ_FLAG_HIDDEN);
@@ -243,7 +250,7 @@ extern "C" void nh_shell_install(lv_obj_t *screen, lv_obj_t *title, lv_obj_t *to
   lv_obj_clear_flag(rule, LV_OBJ_FLAG_CLICKABLE);
 
   for (unsigned i = 0; i < kCardCount; ++i) {
-    make_card(home_root, kCards[i], i == 0 ? on_open_terminal : nullptr,
+    make_card(home_root, kCards[i], i == 0 ? on_open_terminal : on_open_module,
               16 + (i % 3) * 260, 82 + (i / 3) * 154, i);
   }
 

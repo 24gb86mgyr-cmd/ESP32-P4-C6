@@ -1,0 +1,32 @@
+name: NH P4 portable features
+on:
+  pull_request:
+    paths:
+      - 'src/nh_port/**'
+      - 'src/main.cpp'
+      - 'tools/wire_nh_features.py'
+      - 'tests/nh_port_test.cpp'
+      - 'tests/nh_fourcast2_test.cpp'
+      - 'tests/test_nh_wire.py'
+      - '.github/workflows/nh-port-native.yml'
+  workflow_dispatch:
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Native diagnostics, C5 and evidence contract
+        run: |
+          g++ -std=c++14 -Wall -Wextra -Werror -Isrc tests/nh_port_test.cpp -o /tmp/nh-port-test
+          /tmp/nh-port-test
+      - name: ADV 4C2 parser regression
+        run: |
+          g++ -std=c++14 -Wall -Wextra -Werror -Isrc tests/nh_fourcast2_test.cpp -o /tmp/nh-4cast-test
+          /tmp/nh-4cast-test
+      - name: Exact additive integration guard
+        run: |
+          python3 tests/test_nh_wire.py
+          python3 tools/wire_nh_features.py
+          python3 tools/wire_nh_features.py --check
+          python3 scripts/check_main_entrypoint.py
+          git diff --check
