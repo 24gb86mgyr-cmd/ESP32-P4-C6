@@ -1,0 +1,12 @@
+See branch janus/touch-restore for full sources. Apply on main:
+
+  git apply patches/touch-restore.patch
+
+Critical BSP change in board_p4_touch_init:
+  After manual GT911 RST pulse, set tp_cfg.rst_gpio_num = -1
+  (avoid second driver reset). Make init idempotent if s_touch/s_i2c_bus set.
+
+Critical glue changes:
+  lvgl_glue_map_touch(); touch retry; lvgl_glue_touch_ok/samples/last APIs.
+
+Host: tests/touch_remap_test.cpp
