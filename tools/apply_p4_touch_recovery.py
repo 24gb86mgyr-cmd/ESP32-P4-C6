@@ -16,7 +16,7 @@ paths = (
 main = target / "src/main.cpp"
 assert (target / "src/WexpWifiProfile.h").is_file(), "Private Wi-Fi profile missing"
 source = main.read_text()
-assert "AUTO1" in source and "nh_shell_install(" in source, "Expected AUTO1 integration"
+assert ("AUTO1" in source or "TOUCH1" in source) and "nh_shell_install(" in source, "Expected AUTO1 integration"
 updates = {}
 for path in paths:
     assert (target / path).is_file(), path
