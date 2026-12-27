@@ -1,4 +1,5 @@
 // Night Heron Home shell for Guition P4 — keeps R01.6.x Terminal intact.
+// Carousel of modules; only TERMINAL is live (wEXP-32 modes 1–26).
 #include "NhShell.h"
 
 #include <Arduino.h>
@@ -54,21 +55,21 @@ lv_obj_t *make_card(lv_obj_t *parent, const char *title, const char *detail, boo
                     lv_event_cb_t cb) {
   lv_obj_t *btn = lv_btn_create(parent);
   style_card(btn);
-  lv_obj_set_size(btn, 240, 120);
+  lv_obj_set_size(btn, 230, 110);
   if (cb) lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, nullptr);
   else lv_obj_add_state(btn, LV_STATE_DISABLED);
 
   lv_obj_t *t = lv_label_create(btn);
   lv_label_set_text(t, title);
-  lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 16);
+  lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 12);
 
   lv_obj_t *d = lv_label_create(btn);
   lv_label_set_text(d, detail);
-  lv_obj_align(d, LV_ALIGN_CENTER, 0, 12);
+  lv_obj_align(d, LV_ALIGN_CENTER, 0, 8);
 
   lv_obj_t *st = lv_label_create(btn);
   lv_label_set_text(st, live ? "LOCAL / READY" : "PENDING");
-  lv_obj_align(st, LV_ALIGN_BOTTOM_MID, 0, -12);
+  lv_obj_align(st, LV_ALIGN_BOTTOM_MID, 0, -10);
   return btn;
 }
 
@@ -85,7 +86,6 @@ extern "C" void nh_shell_open_terminal(void) {
   if (!home_root) return;
   lv_obj_add_flag(home_root, LV_OBJ_FLAG_HIDDEN);
   set_term_hidden(false);
-  // Keyboard starts hidden; user opens via KYBD toggle (existing behavior).
   if (term_kb) lv_obj_add_flag(term_kb, LV_OBJ_FLAG_HIDDEN);
   terminal_visible = true;
 }
@@ -102,7 +102,6 @@ extern "C" void nh_shell_install(lv_obj_t *screen, lv_obj_t *title, lv_obj_t *to
   term_in = in;
   term_kb = kb;
 
-  // HOME control on Terminal surface (top bar, left of KYBD toggle).
   home_btn = lv_btn_create(screen);
   style_card(home_btn);
   lv_obj_set_size(home_btn, 100, 30);
@@ -117,37 +116,39 @@ extern "C" void nh_shell_install(lv_obj_t *screen, lv_obj_t *title, lv_obj_t *to
   lv_obj_set_pos(home_root, 0, 0);
   lv_obj_set_style_bg_color(home_root, lv_color_hex(0x020906), 0);
   lv_obj_set_style_border_width(home_root, 0, 0);
-  lv_obj_set_style_pad_all(home_root, 16, 0);
+  lv_obj_set_style_pad_all(home_root, 12, 0);
   lv_obj_clear_flag(home_root, LV_OBJ_FLAG_SCROLLABLE);
 
   lv_obj_t *hdr = lv_label_create(home_root);
   lv_obj_set_style_text_color(hdr, lv_color_hex(0x36ff98), 0);
   lv_obj_set_style_text_font(hdr, &lv_font_unscii_16, 0);
-  lv_label_set_text(hdr, "NIGHT HERON  /  GUITION P4");
-  lv_obj_set_pos(hdr, 8, 8);
+  lv_label_set_text(hdr, "NIGHT HERON  /  P4+C6");
+  lv_obj_set_pos(hdr, 8, 6);
 
   lv_obj_t *sub = lv_label_create(home_root);
   lv_obj_set_style_text_color(sub, lv_color_hex(0x31885b), 0);
   lv_obj_set_style_text_font(sub, &lv_font_unscii_16, 0);
-  lv_label_set_text(sub, "Select module");
-  lv_obj_set_pos(sub, 8, 36);
+  lv_label_set_text(sub, "Carousel  |  TERMINAL = wEXP-32 modes 1-26");
+  lv_obj_set_pos(sub, 8, 32);
 
-  lv_obj_t *term_card =
-      make_card(home_root, "TERMINAL", "wEXP-32 command UI", true, on_open_terminal);
-  lv_obj_set_pos(term_card, 40, 90);
+  lv_obj_t *c0 = make_card(home_root, "TERMINAL", "wEXP command UI", true, on_open_terminal);
+  lv_obj_set_pos(c0, 20, 70);
+  lv_obj_t *c1 = make_card(home_root, "BLE", "Mode 13 inventory", false, nullptr);
+  lv_obj_set_pos(c1, 270, 70);
+  lv_obj_t *c2 = make_card(home_root, "WIFI", "Mode 14 / 26 STA", false, nullptr);
+  lv_obj_set_pos(c2, 520, 70);
 
-  lv_obj_t *sys_card =
-      make_card(home_root, "SYSTEM", "Power / diagnostics", false, nullptr);
-  lv_obj_set_pos(sys_card, 300, 90);
-
-  lv_obj_t *net_card =
-      make_card(home_root, "NETWORK", "Station / backends", false, nullptr);
-  lv_obj_set_pos(net_card, 560, 90);
+  lv_obj_t *c3 = make_card(home_root, "RADIO", "LoRa not on P4", false, nullptr);
+  lv_obj_set_pos(c3, 20, 200);
+  lv_obj_t *c4 = make_card(home_root, "NETWORK", "C5 / backends", false, nullptr);
+  lv_obj_set_pos(c4, 270, 200);
+  lv_obj_t *c5 = make_card(home_root, "SYSTEM", "Info / remote", false, nullptr);
+  lv_obj_set_pos(c5, 520, 200);
 
   lv_obj_t *foot = lv_label_create(home_root);
   lv_obj_set_style_text_color(foot, lv_color_hex(0x31885b), 0);
   lv_obj_set_style_text_font(foot, &lv_font_unscii_16, 0);
-  lv_label_set_text(foot, "TERMINAL preserves R01.6.7  |  stubs are not live");
+  lv_label_set_text(foot, "HOME returns here  |  PENDING = not live  |  R01.6.7 baseline");
   lv_obj_set_pos(foot, 8, 440);
 
   nh_shell_show_home();
