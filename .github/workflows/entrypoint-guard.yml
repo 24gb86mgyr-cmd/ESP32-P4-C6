@@ -1,0 +1,13 @@
+name: entrypoint-guard
+on:
+  pull_request:
+    paths: ["src/main.cpp", "scripts/check_main_entrypoint.py", ".github/workflows/entrypoint-guard.yml"]
+  push:
+    branches: [main]
+    paths: ["src/main.cpp"]
+jobs:
+  structural:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/check_main_entrypoint.py
