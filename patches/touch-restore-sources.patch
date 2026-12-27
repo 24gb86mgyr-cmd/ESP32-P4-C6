@@ -1,0 +1,154 @@
+diff --git a/src/lvgl_glue.c b/src/lvgl_glue.c
+index f390f44..a2b1955 100644
+--- a/src/lvgl_glue.c
++++ b/src/lvgl_glue.c
+@@ -54,6 +54,10 @@ static esp_timer_handle_t s_tick_timer = NULL;
+ static SemaphoreHandle_t  s_lvgl_mutex = NULL;
+ static TaskHandle_t       s_lvgl_task  = NULL;
+ static bool               s_started    = false;
++static bool               s_touch_ok   = false;
++static unsigned           s_touch_samples = 0;
++static int                s_touch_last_nx = -1, s_touch_last_ny = -1;
++static int                s_touch_last_lx = -1, s_touch_last_ly = -1;
+ 
+ /* ===================================================================== */
+ /* LVGL callbacks                                                        */
+@@ -72,30 +76,38 @@ static void disp_flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t
+     lv_disp_flush_ready(drv);
+ }
+ 
++void lvgl_glue_map_touch(int px, int py, int *lx_out, int *ly_out)
++{
++    if (px < 0) px = 0; else if (px >= PANEL_NATIVE_W) px = PANEL_NATIVE_W - 1;
++    if (py < 0) py = 0; else if (py >= PANEL_NATIVE_H) py = PANEL_NATIVE_H - 1;
++#ifdef LVGL_TOUCH_ROT_90
++    int lx = (PANEL_NATIVE_H - 1) - py;
++    int ly = px;
++#else
++    int lx = py;
++    int ly = (PANEL_NATIVE_W - 1) - px;
++#endif
++    if (lx < 0) lx = 0; else if (lx >= LV_HOR) lx = LV_HOR - 1;
++    if (ly < 0) ly = 0; else if (ly >= LV_VER) ly = LV_VER - 1;
++    if (lx_out) *lx_out = lx;
++    if (ly_out) *ly_out = ly;
++}
++
+ static void touch_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
+ {
+     (void)drv;
+-    int  px = 0, py = 0;          /* RAW native-panel coords: px:0..480, py:0..800 */
++    int  px = 0, py = 0;
+     bool pressed = false;
+     board_p4_touch_read(&px, &py, &pressed);
+ 
+     if (pressed) {
+-        /* sw_rotate is OFF, so we map raw NATIVE coords (480x800 portrait) into
+-         * LOGICAL landscape (800x480) with the SAME rotation the PPA applies to
+-         * the image (270 CCW). Inverse of a 270 CCW display rotation:
+-         *     lx = py
+-         *     ly = (PANEL_NATIVE_W - 1) - px
+-         * If the display is flipped to ROT_90 instead, use the conjugate:
+-         *     lx = (PANEL_NATIVE_H - 1) - py ; ly = px
+-         * Touch handedness is verified on hardware; mirror an axis if reversed. */
+-        if (px < 0) px = 0; else if (px >= PANEL_NATIVE_W) px = PANEL_NATIVE_W - 1;
+-        if (py < 0) py = 0; else if (py >= PANEL_NATIVE_H) py = PANEL_NATIVE_H - 1;
+-
+-        int lx = py;
+-        int ly = (PANEL_NATIVE_W - 1) - px;
+-
+-        if (lx < 0) lx = 0; else if (lx >= LV_HOR) lx = LV_HOR - 1;
+-        if (ly < 0) ly = 0; else if (ly >= LV_VER) ly = LV_VER - 1;
++        int lx = 0, ly = 0;
++        lvgl_glue_map_touch(px, py, &lx, &ly);
++        s_touch_samples++;
++        s_touch_last_nx = px;
++        s_touch_last_ny = py;
++        s_touch_last_lx = lx;
++        s_touch_last_ly = ly;
+         data->point.x = lx;
+         data->point.y = ly;
+         data->state   = LV_INDEV_STATE_PRESSED;
+@@ -160,8 +172,16 @@ bool lvgl_glue_start(bool run_service_task)
+     if (s_started) return true;
+ 
+     /* Touch (panel is brought up by the caller via board_p4_display_init). */
+-    if (board_p4_touch_init() != ESP_OK) {
+-        ESP_LOGW(TAG, "board_p4_touch_init failed — UI shows but touch is dead");
++    s_touch_ok = (board_p4_touch_init() == ESP_OK);
++    if (!s_touch_ok) {
++        ESP_LOGW(TAG, "board_p4_touch_init failed — retry once after 100ms");
++        vTaskDelay(pdMS_TO_TICKS(100));
++        s_touch_ok = (board_p4_touch_init() == ESP_OK);
++    }
++    if (!s_touch_ok) {
++        ESP_LOGE(TAG, "GT911 init failed — UI shows but touch is dead (check I2C 0x5D/0x14)");
++    } else {
++        ESP_LOGI(TAG, "GT911 touch init OK");
+     }
+ 
+     /* 1. LVGL core. */
+@@ -225,3 +245,14 @@ bool lvgl_glue_start(bool run_service_task)
+              LV_HOR, LV_VER);
+     return true;
+ }
++
++bool lvgl_glue_touch_ok(void) { return s_touch_ok; }
++unsigned lvgl_glue_touch_samples(void) { return s_touch_samples; }
++void lvgl_glue_touch_last(int *nx, int *ny, int *lx, int *ly)
++{
++    if (nx) *nx = s_touch_last_nx;
++    if (ny) *ny = s_touch_last_ny;
++    if (lx) *lx = s_touch_last_lx;
++    if (ly) *ly = s_touch_last_ly;
++}
+diff --git a/vendor/guition-bsp/src/board_p4.c b/vendor/guition-bsp/src/board_p4.c
+index 5da3fce..23917de 100644
+--- a/vendor/guition-bsp/src/board_p4.c
++++ b/vendor/guition-bsp/src/board_p4.c
+@@ -541,19 +541,26 @@ void board_p4_backlight(bool on)
+ 
+ esp_err_t board_p4_touch_init(void)
+ {
++    if (s_touch) {
++        ESP_LOGI(TAG, "touch already initialised");
++        return ESP_OK;
++    }
++
+     ESP_LOGI(TAG, "=== touch init: GT911 (SDA=%d SCL=%d RST=%d INT=%d) ===",
+              BOARD_P4_TOUCH_SDA, BOARD_P4_TOUCH_SCL, BOARD_P4_TOUCH_RST, BOARD_P4_TOUCH_INT);
+ 
+-    // --- 1. New I2C master bus ---
+-    i2c_master_bus_config_t bus_cfg = {
+-        .clk_source                   = I2C_CLK_SRC_DEFAULT,
+-        .i2c_port                     = I2C_NUM_0,
+-        .sda_io_num                   = BOARD_P4_TOUCH_SDA,
+-        .scl_io_num                   = BOARD_P4_TOUCH_SCL,
+-        .glitch_ignore_cnt            = 7,
+-        .flags.enable_internal_pullup = true,
+-    };
+-    ESP_RETURN_ON_ERROR(i2c_new_master_bus(&bus_cfg, &s_i2c_bus), TAG, "i2c_new_master_bus failed");
++    // --- 1. New I2C master bus (once) ---
++    if (!s_i2c_bus) {
++        i2c_master_bus_config_t bus_cfg = {
++            .clk_source                   = I2C_CLK_SRC_DEFAULT,
++            .i2c_port                     = I2C_NUM_0,
++            .sda_io_num                   = BOARD_P4_TOUCH_SDA,
++            .scl_io_num                   = BOARD_P4_TOUCH_SCL,
++            .glitch_ignore_cnt            = 7,
++            .flags.enable_internal_pullup = true,
++        };
++        ESP_RETURN_ON_ERROR(i2c_new_master_bus(&bus_cfg, &s_i2c_bus), TAG, "i2c_new_master_bus failed");
++    }
+ 
+     // --- 2. Release GT911 from reset so it shows up on the bus ---
+ #if BOARD_P4_TOUCH_RST >= 0
+@@ -591,7 +598,7 @@ esp_err_t board_p4_touch_init(void)
+     esp_lcd_touch_config_t tp_cfg = {
+         .x_max        = BOARD_P4_LCD_H_RES,   // 480 (native portrait)
+         .y_max        = BOARD_P4_LCD_V_RES,   // 800
+-        .rst_gpio_num = BOARD_P4_TOUCH_RST,
++        .rst_gpio_num = -1,  /* manual RST pulse above; avoid second driver reset */
+         .int_gpio_num = BOARD_P4_TOUCH_INT,   // -1 = poll
+         .levels   = { .reset = 0, .interrupt = 0 },
+         .flags    = { .swap_xy = 0, .mirror_x = 0, .mirror_y = 0 },
