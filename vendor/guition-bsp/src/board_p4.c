@@ -591,7 +591,7 @@ esp_err_t board_p4_touch_init(void)
     esp_lcd_touch_config_t tp_cfg = {
         .x_max        = BOARD_P4_LCD_H_RES,   // 480 (native portrait)
         .y_max        = BOARD_P4_LCD_V_RES,   // 800
-        .rst_gpio_num = BOARD_P4_TOUCH_RST,
+        .rst_gpio_num = -1, /* Already reset before address probe above. */
         .int_gpio_num = BOARD_P4_TOUCH_INT,   // -1 = poll
         .levels   = { .reset = 0, .interrupt = 0 },
         .flags    = { .swap_xy = 0, .mirror_x = 0, .mirror_y = 0 },
@@ -609,7 +609,8 @@ bool board_p4_touch_read(int *x, int *y, bool *pressed)
 {
     if (pressed) *pressed = false;
     if (!s_touch) return false;
-    esp_lcd_touch_read_data(s_touch);
+    esp_err_t read_err = esp_lcd_touch_read_data(s_touch);
+    if (read_err != ESP_OK) return false;
 
     uint16_t tx[1] = {0}, ty[1] = {0}, str[1] = {0};
     uint8_t  cnt = 0;
