@@ -10,6 +10,7 @@ static CommandHistoryManager recall;
 #include "board_p4.h"
 #include "lvgl_glue.h"
 #include "WifiStation.h"
+#include "NhShell.h"
 static lv_obj_t *out,*in,*kb,*toggle,*prompt;
 static bool visible=false, selecting=false;
 static int mode=1;
@@ -60,6 +61,9 @@ static void serialPrompt() {
 }
 static void append(String s, bool mirror=true){logbuf+=s; if(logbuf.length()>12000)logbuf.remove(0,logbuf.length()-10000);lv_textarea_set_text(out,logbuf.c_str());lv_textarea_set_cursor_pos(out,LV_TEXTAREA_CURSOR_LAST);if (!mirror) return;if (!serialAtLineStart) serialText("\n");serialText(s);}
 static void layout(bool show){visible=show; if(show)lv_obj_clear_flag(kb,LV_OBJ_FLAG_HIDDEN);else lv_obj_add_flag(kb,LV_OBJ_FLAG_HIDDEN);lv_obj_set_height(out,show?210:406);lv_obj_set_y(in,show?244:440);lv_obj_set_y(prompt,show?251:447);lv_label_set_text(lv_obj_get_child(toggle,0),show?"v HIDE":"^ KYBD");}
+static void nh_layout() {
+    if (nh_shell_is_terminal()) layout(visible);
+}
 
 #include <atomic>
 #include "nimble/nimble_port.h"
@@ -484,7 +488,9 @@ void setup(){
     wifiLoadProfile();
     Serial.printf("[diag %lu ms] wEXP-32 R01.6.7 diagnostic boot reset_reason=%d\r\n",
                   millis(), static_cast<int>(esp_reset_reason()));
-    if(board_p4_display_init()!=ESP_OK)return;if(!lvgl_glue_start(false))return;lv_obj_t *s=lv_scr_act();style(s);lv_obj_clear_flag(s,LV_OBJ_FLAG_SCROLLABLE);auto title=lv_label_create(s);style(title);lv_label_set_text(title,"wEXP-32   R01.6.7");lv_obj_set_pos(title,10,8);toggle=lv_btn_create(s);style(toggle);lv_obj_set_size(toggle,120,30);lv_obj_set_pos(toggle,674,2);auto t=lv_label_create(toggle);lv_obj_center(t);lv_obj_add_event_cb(toggle,[](lv_event_t*){layout(!visible);},LV_EVENT_CLICKED,nullptr);out=lv_textarea_create(s);style(out);lv_obj_set_pos(out,5,34);lv_obj_set_width(out,790);lv_obj_clear_flag(out,LV_OBJ_FLAG_CLICK_FOCUSABLE);lv_obj_set_style_opa(out,LV_OPA_TRANSP,LV_PART_CURSOR);prompt=lv_label_create(s);style(prompt);lv_obj_set_x(prompt,8);lv_label_set_text(prompt,"HIZ>");in=lv_textarea_create(s);style(in);lv_textarea_set_one_line(in,true);lv_obj_set_size(in,680,36);lv_obj_set_x(in,114);lv_obj_set_style_anim_time(in,800,LV_PART_CURSOR);lv_obj_add_event_cb(in,[](lv_event_t*){layout(true);},LV_EVENT_CLICKED,nullptr);keyboard(s);layout(false);append("wEXP-32\nFork of geo-tp ESP32-Bit-Pirate v1.9 (MIT)\n\nP4 / C6 - Remote C5 - Remote Pi\nls -Al | help | manual | alias | about\nTouch the input field to type.\n\n");serialPrompt();}
+    if(board_p4_display_init()!=ESP_OK)return;if(!lvgl_glue_start(false))return;lv_obj_t *s=lv_scr_act();style(s);lv_obj_clear_flag(s,LV_OBJ_FLAG_SCROLLABLE);auto title=lv_label_create(s);style(title);lv_label_set_text(title,"wEXP-32   R01.6.7");lv_obj_set_pos(title,10,8);toggle=lv_btn_create(s);style(toggle);lv_obj_set_size(toggle,120,30);lv_obj_set_pos(toggle,674,2);auto t=lv_label_create(toggle);lv_obj_center(t);lv_obj_add_event_cb(toggle,[](lv_event_t*){layout(!visible);},LV_EVENT_CLICKED,nullptr);out=lv_textarea_create(s);style(out);lv_obj_set_pos(out,5,34);lv_obj_set_width(out,790);lv_obj_clear_flag(out,LV_OBJ_FLAG_CLICK_FOCUSABLE);lv_obj_set_style_opa(out,LV_OPA_TRANSP,LV_PART_CURSOR);prompt=lv_label_create(s);style(prompt);lv_obj_set_x(prompt,8);lv_label_set_text(prompt,"HIZ>");in=lv_textarea_create(s);style(in);lv_textarea_set_one_line(in,true);lv_obj_set_size(in,680,36);lv_obj_set_x(in,114);lv_obj_set_style_anim_time(in,800,LV_PART_CURSOR);lv_obj_add_event_cb(in,[](lv_event_t*){layout(true);},LV_EVENT_CLICKED,nullptr);keyboard(s);layout(false);append("wEXP-32\nFork of geo-tp ESP32-Bit-Pirate v1.9 (MIT)\n\nP4 / C6 - Remote C5 - Remote Pi\nls -Al | help | manual | alias | about\nTouch the input field to type.\n\n");
+    nh_shell_install(s, title, toggle, out, prompt, in, kb, nh_layout);
+    serialPrompt();}
 void loop(){if(!out){delay(100);return;}lvgl_glue_handler();
     if(entry!=Entry::None) {
         if(millis()-lastKey>120000) finishEntry("[Wi-Fi] Setup expired.\n");
