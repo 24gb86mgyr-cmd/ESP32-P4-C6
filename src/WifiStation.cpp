@@ -81,31 +81,69 @@ String evidence()
     return out + "[Wi-Fi] Last disconnect reason " + code + " " + (name ? name : "UNKNOWN") + "\n";
 }
 
+// Reset stale hosted STA state, discover the exact AP, then try directed
+// association before falling back to an all-channel WPA2-or-better join.
 bool connectStation(const std::string &ssid, const std::string &password, unsigned long timeoutMs)
 {
     WiFi.persistent(false);
     WiFi.setAutoReconnect(false);
-    recording = true;
-    if (WiFi.begin(ssid.c_str(), password.c_str()) == WL_CONNECT_FAILED) {
-        recording = false;
+    if (!WiFi.STA.begin(false)) {
         beginFailed = true;
         lastResult = WL_CONNECT_FAILED;
         return false;
     }
-
-    unsigned long startAttemptTime = millis();
-    while (!stopPending && WiFi.status() != WL_CONNECTED && millis() - startAttemptTime < timeoutMs) {
-        delay(100);
+    WiFi.setAutoReconnect(false);
+    WiFi.disconnect(false);
+    delay(350);
+    if (stopPending) return false;
+    WiFi.setSleep(false);
+    WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
+    WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
+    WiFi.setMinSecurity(WIFI_AUTH_WPA2_PSK);
+    uint8_t ap[6] = {};
+    int32_t channel = 0;
+    int32_t best = -1000;
+    // Passive discovery matches the verified working manual scanner.
+    const int count = WiFi.scanNetworks(false, false, true, 300);
+    for (int i = 0; i < count && i < 256; ++i) {
+        if (WiFi.SSID(i) != ssid.c_str()) continue;
+        const auto auth = WiFi.encryptionType(i);
+        if (auth != WIFI_AUTH_WPA2_PSK && auth != WIFI_AUTH_WPA_WPA2_PSK &&
+            auth != WIFI_AUTH_WPA3_PSK && auth != WIFI_AUTH_WPA2_WPA3_PSK) continue;
+        const int32_t rssi = WiFi.RSSI(i);
+        const uint8_t *mac = WiFi.BSSID(i);
+        if (mac && rssi > best) {
+            best = rssi;
+            channel = WiFi.channel(i);
+            memcpy(ap, mac, sizeof(ap));
+        }
     }
-
-    const wl_status_t result = WiFi.status();
-    lastResult = result;
-    if (result != WL_CONNECTED) {
+    WiFi.scanDelete();
+    if (stopPending) return false;
+    const unsigned tries = channel > 0 ? 2 : 1;
+    for (unsigned i = 0; i < tries && !stopPending; ++i) {
+        const bool directed = channel > 0 && i == 0;
+        recording = true;
+        // STA.begin above waits for the hosted netif to start before connect.
+        const bool started = WiFi.STA.connect(ssid.c_str(), password.c_str(),
+                                              directed ? channel : 0,
+                                              directed ? ap : nullptr);
+        if (started) {
+            const unsigned long start = millis();
+            while (!stopPending && WiFi.status() != WL_CONNECTED &&
+                   millis() - start < timeoutMs) delay(100);
+            lastResult = WiFi.status();
+            if (WiFi.status() == WL_CONNECTED && uint32_t(WiFi.localIP())) return true;
+            timedOut = !stopPending;
+        } else {
+            beginFailed = true;
+            lastResult = WL_CONNECT_FAILED;
+        }
         recording = false;
-        timedOut = true;
         WiFi.disconnect(false);
+        delay(350);
     }
-    return result == WL_CONNECTED;
+    return false;
 }
 
 // Only the console consumes Done, keeping results stable until printed.
@@ -174,7 +212,7 @@ void scanTask(void *)
 void wifiTask(void *)
 {
     if (state == State::Connecting) {
-        state = connectStation(active.ssid, active.password, 15000) ? State::Connected : State::Failed;
+        state = connectStation(active.ssid, active.password, 22000) ? State::Connected : State::Failed;
     } else {
         recording = false;
         // A hosted STA can be retrying even when our profile state is Idle.
@@ -193,8 +231,12 @@ void wifiLoadProfile()
     Profile stored{};
     if (prefs.getBytesLength(storeKey) == sizeof(stored) &&
         prefs.getBytes(storeKey, &stored, sizeof(stored)) == sizeof(stored) && valid(stored)) {
-        active = stored;
-        source = Source::Saved;
+        // An explicitly embedded private image is authoritative on boot.
+        // Do not erase existing NVS; a public build can still load it.
+        if (!valid(active)) {
+            active = stored;
+            source = Source::Saved;
+        }
     }
     prefs.end();
 }
@@ -280,7 +322,7 @@ static String stationSummary()
         case State::Failed:
             return String("[Wi-Fi] Connection failed, status ") + lastResult.load() + "\n"
                 + (beginFailed ? "[Wi-Fi] Station start or connect request failed\n" :
-                   timedOut ? "[Wi-Fi] No connection within 15 seconds\n" : "");
+                   timedOut ? "[Wi-Fi] Association/IP attempts exhausted\n" : "");
         case State::Disconnecting: return "[Wi-Fi] Disconnecting...\n";
         case State::DisconnectFailed: return "[Wi-Fi] Disconnect failed\n";
     }
