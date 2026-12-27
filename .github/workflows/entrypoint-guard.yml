@@ -1,0 +1,21 @@
+# Guard against truncated or stubbed src/main.cpp (recurring failure mode).
+# Primary functional gate remains jc4880p4 compilation when toolchain is available.
+name: entrypoint-guard
+on:
+  pull_request:
+    paths:
+      - "src/main.cpp"
+      - "scripts/check_main_entrypoint.py"
+      - ".github/workflows/entrypoint-guard.yml"
+  push:
+    branches: [main]
+    paths:
+      - "src/main.cpp"
+
+jobs:
+  structural:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check main.cpp structural integrity
+        run: python3 scripts/check_main_entrypoint.py
