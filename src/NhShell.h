@@ -35,6 +35,7 @@ void nh_shell_install(lv_obj_t *screen,
 
 /** Show Home carousel; hide Terminal chrome. */
 void nh_shell_show_home(void);
+void nh_shell_network_badge(const char *text);
 
 /** Hide Home; show Terminal chrome (keyboard left to layout_cb / main). */
 void nh_shell_open_terminal(void);
