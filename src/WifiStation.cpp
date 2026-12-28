@@ -22,6 +22,14 @@ struct Profile {
     char ssid[33];
     char password[64];
 };
+// Optional fallback profiles are supplied only by a private local header.
+#ifdef WEXP_PRIVATE_BOOT_FALLBACKS
+static constexpr Profile bootAlternates[] = WEXP_PRIVATE_BOOT_FALLBACKS;
+#else
+static constexpr Profile bootAlternates[] = {{"",""}};
+#endif
+constexpr unsigned alternateCount=sizeof bootAlternates/sizeof bootAlternates[0];
+static_assert(alternateCount<=2,"bounded boot fallback budget");
 enum class Source { BuiltIn, Saved, Temporary };
 Profile active{};
 Source source = Source::BuiltIn;
@@ -50,6 +58,13 @@ std::atomic<State> state{State::Idle};
 std::atomic<int> lastResult{WL_IDLE_STATUS};
 State reportedState = State::Idle;
 std::atomic<bool> stopPending{false};
+// The console owns boot scheduling; the worker owns the hosted STA lifecycle.
+bool bootPending=true, bootCycle=false, startingAuto=false;
+unsigned bootAlternateIndex=0;
+std::atomic<bool> automaticAttempt{false}, staResident{false}, staInitAttempted{false};
+std::atomic<int> staInitRc{-1}, lastDisconnectRc{-1}, lastModeRc{-1}, lastClearRc{-1};
+bool connectOutstanding=false; // serialized radio worker only
+
 
 std::atomic<bool> recording{false}, associated{false}, gotIP{false};
 std::atomic<int> reason{-1};
@@ -140,6 +155,9 @@ String evidence()
         return String(v>>16)+"."+String((v>>8)&255)+"."+String(v&255);
     };
     out += "[Wi-Fi] Hosted host="+version(hostVersion.load())+" C6="+version(slaveVersion.load())+"\n";
+    out += "[Wi-Fi] STA resident="+String(staResident.load()?1:0)+" init_ok="+String(staInitRc.load())+
+           " mode_rc="+String(lastModeRc.load())+" disconnect_rc="+String(lastDisconnectRc.load())+" clear_rc="+String(lastClearRc.load())+"\n";
+    out += "[Wi-Fi] Strategy="+String(automaticAttempt.load()?"boot auto":"manual")+"\n";
     out += "[Wi-Fi] Pre-assoc scan rc=" + String(diagScanRc.load())+" hits="+String(diagScanHits.load());
     out += " bestRssi=" + String(diagBestRssi.load()) + " dBm";
     out += " ch=" + String(diagChannel.load());
@@ -175,6 +193,57 @@ String evidence()
     return out;
 }
 
+// Once per P4 boot. Arduino WiFi.mode(NULL)/enableSTA(false) tears down
+// ESP-Hosted; core 3.3.6 cannot reliably reconfigure the SDIO transport
+// in this board after that teardown. Keep STA resident while unassociated.
+bool ensureStation() {
+    WiFi.persistent(false);
+    WiFi.setAutoReconnect(false);
+    if(!staInitAttempted.exchange(true)) {
+        const bool ok=WiFi.STA.begin(false);
+        staInitRc=ok?1:0;
+        staResident=ok;
+    }
+    if(!staResident)return false;
+    wifi_mode_t mode=WIFI_MODE_NULL;
+    const esp_err_t rc=esp_wifi_get_mode(&mode);
+    lastModeRc=rc;
+    if(rc!=ESP_OK || !(mode & WIFI_MODE_STA)) {
+        // Do not trigger Arduino's implicit second hosted initialization.
+        staResident=false;
+        return false;
+    }
+    return true;
+}
+
+bool stopAssociation() {
+    recording=false; activeAttempt=-1;
+    if(!staResident) return !connectOutstanding;
+    if(!connectOutstanding && WiFi.status()!=WL_CONNECTED) return true;
+    WiFi.setAutoReconnect(false);
+    // Never erase the application's private profile or tear down SDIO.
+    const esp_err_t rc=esp_wifi_disconnect();
+    lastDisconnectRc=rc;
+    delay(400);
+    if(rc!=ESP_OK && rc!=ESP_ERR_WIFI_NOT_CONNECT)return false;
+    // Arduino may perform its one internal first-connect retry after a
+    // voluntary reason it does not recognize. On explicit disconnect or
+    // timeout, clear only the volatile remote STA config after disconnect;
+    // this prevents a stale reconnect from using the previous PSK.
+    wifi_config_t empty{};
+    const esp_err_t cleared=esp_wifi_set_config(WIFI_IF_STA,&empty);
+    lastClearRc=cleared;
+    if(cleared!=ESP_OK) return false;
+    if(WiFi.status()==WL_CONNECTED) {
+        const esp_err_t again=esp_wifi_disconnect();
+        lastDisconnectRc=again;
+        if(again!=ESP_OK && again!=ESP_ERR_WIFI_NOT_CONNECT)return false;
+        delay(400);
+    }
+    connectOutstanding=false;
+    return WiFi.status()!=WL_CONNECTED;
+}
+
 bool connectStation(const std::string &ssid, const std::string &password, unsigned long timeoutMs)
 {
     recording=false; activeAttempt=-1;
@@ -195,14 +264,14 @@ bool connectStation(const std::string &ssid, const std::string &password, unsign
     gotIP = false;
     reason = -1;
 
-    WiFi.persistent(false);
-    WiFi.setAutoReconnect(false);
-    if (!WiFi.STA.begin(false)) {
-        beginFailed = true;
-        lastResult = WL_CONNECT_FAILED;
-        return false;
+    if (!ensureStation()) {
+        beginFailed=true; lastResult=WL_CONNECT_FAILED; return false;
     }
-    WiFi.setAutoReconnect(false);
+    // Do not disconnect a freshly initialized idle STA. In core 3.3.6
+    // STA_LEAVING can provoke the first-connect retry on stale config.
+    if(connectOutstanding && !stopAssociation()) {
+        beginFailed=true; lastResult=WL_CONNECT_FAILED; return false;
+    }
     // Read cached versions from the initialized Arduino hosted transport.
     uint32_t major=0,minor=0,patch=0;
     hostedGetHostVersion(&major,&minor,&patch);
@@ -210,8 +279,6 @@ bool connectStation(const std::string &ssid, const std::string &password, unsign
     major=minor=patch=0;
     hostedGetSlaveVersion(&major,&minor,&patch);
     slaveVersion=(major<<16)|(minor<<8)|patch;
-    WiFi.disconnect(false);
-    delay(400);
     if (stopPending) return false;
 
     WiFi.setSleep(false);
@@ -277,6 +344,13 @@ bool connectStation(const std::string &ssid, const std::string &password, unsign
     }
     delay(200);
     if (stopPending) return false;
+    // Automatic boot tests only a visible compatible AP and issues one
+    // explicit join strategy per known network. Manual connect retains
+    // directed + undirected fallback for diagnostics.
+    if(automaticAttempt && (count<0 || channel<=0)) {
+        lastResult=WL_NO_SSID_AVAIL;
+        return false;
+    }
 
     unsigned nextSlot=0;
     auto attempt = [&](bool directed) -> bool {
@@ -313,6 +387,7 @@ bool connectStation(const std::string &ssid, const std::string &password, unsign
             recording=false; beginFailed=true; lastResult=WL_CONNECT_FAILED;
             return false;
         }
+        connectOutstanding=true;
         const unsigned long start=millis();
         while(!stopPending && WiFi.status()!=WL_CONNECTED && millis()-start<timeoutMs) delay(100);
         const auto status=WiFi.status();
@@ -320,13 +395,12 @@ bool connectStation(const std::string &ssid, const std::string &password, unsign
         if(status==WL_CONNECTED && uint32_t(WiFi.localIP()))return true;
         timedOut=!stopPending;
         recording=false;
-        WiFi.disconnect(false);
-        delay(400);
+        if(!stopAssociation())beginFailed=true;
         return false;
     };
     if(channel>0) {
         if(attempt(true))return true;
-        if(stopPending)return false;
+        if(stopPending||automaticAttempt||connectOutstanding)return false;
     }
     if(attempt(false))return true;
     return false;
@@ -371,9 +445,11 @@ String networkPage(unsigned page)
 
 void scanTask(void *)
 {
-    WiFi.persistent(false);
-    WiFi.setAutoReconnect(false);
     networks.reset();
+    if(!ensureStation()) {
+        scanCount=-2; strongest=-1000; scan=Scan::Done;
+        vTaskDelete(nullptr); return;
+    }
     const char *filter = profileOnly && active.ssid[0] ? active.ssid : nullptr;
     scanCount = WiFi.scanNetworks(false, false, true, 300, 0, filter);
     strongest = -1000;
@@ -394,9 +470,7 @@ void wifiTask(void *)
     if (state == State::Connecting) {
         state = connectStation(active.ssid, active.password, 22000) ? State::Connected : State::Failed;
     } else {
-        recording = false;
-        WiFi.setAutoReconnect(false);
-        state = WiFi.enableSTA(false) ? State::Idle : State::DisconnectFailed;
+        state = stopAssociation() ? State::Idle : State::DisconnectFailed;
     }
     vTaskDelete(nullptr);
 }
@@ -439,6 +513,7 @@ String wifiUseTemporary(const char *ssid, const char *password)
     if (!wifiCanChangeProfile()) return "[Wi-Fi] Busy. Disconnect first.\n";
     if (!ssid || !password || !*ssid || strlen(ssid)>32 || strlen(password)<8 || strlen(password)>63)
         return "[Wi-Fi] Invalid entry. Profile unchanged. Use setup again.\n";
+    bootPending=false; bootCycle=false;
     active = {};
     strcpy(active.ssid, ssid);
     strcpy(active.password, password);
@@ -473,6 +548,7 @@ static String manageProfile(const String &verb, const String &args)
         return "[Wi-Fi] Saved to device flash.\n";
     }
     if (!wifiCanChangeProfile()) return "[Wi-Fi] Finish scan or disconnect with d first.\n";
+    bootPending=false;bootCycle=false;
     if (verb == "forget") {
         if (!args.equalsIgnoreCase("confirm")) return "Use forget confirm to remove the saved profile.\n";
         Preferences prefs;
@@ -491,12 +567,13 @@ static String manageProfile(const String &verb, const String &args)
 static String stationSummary()
 {
     switch (state.load()) {
-        case State::Idle: return "[Wi-Fi] Disconnected\n";
+        case State::Idle: return staResident ? "[Wi-Fi] Disconnected; hosted STA ready\n" : "[Wi-Fi] Disconnected\n";
         case State::Connecting: return "[Wi-Fi] Connecting via hosted C6...\n";
         case State::Connected:
             if (WiFi.status() != WL_CONNECTED) return "[Wi-Fi] Link dropped\n";
             return String("[Wi-Fi] Connected, IP ") + WiFi.localIP().toString() + "\n";
         case State::Failed:
+            if(staInitAttempted&&!staResident) return "[Wi-Fi] Hosted STA unavailable; cold reboot, not SDIO reinitialization\n";
             return String("[Wi-Fi] Connection failed, status ") + lastResult.load() + "\n"
                 + (beginFailed ? "[Wi-Fi] Station start or connect request failed\n" :
                    timedOut ? "[Wi-Fi] Association/IP attempts exhausted\n" : "");
@@ -514,8 +591,25 @@ String wifiStationStatus()
     return summary;
 }
 
+static String startBootJoin() {
+    startingAuto=true;
+    String result;
+    wifiStationCommand("connect","",result);
+    startingAuto=false;
+    return result;
+}
+
 String wifiStationUpdate()
 {
+    // Invoked by the existing main loop after display and terminal init.
+    // One bounded boot cycle, no operator action and no auto retry storm.
+    if(bootPending && millis()>=1500 && state==State::Idle && scan==Scan::Idle) {
+        bootPending=false;
+        if(valid(active)) {
+            bootCycle=true;
+            return "[Wi-Fi] Automatic join: primary profile\n"+startBootJoin();
+        }
+    }
     if (stopPending) {
         if (scan == Scan::Running || state == State::Connecting) return "";
         if (scan == Scan::Done) {
@@ -539,8 +633,25 @@ String wifiStationUpdate()
     }
     const State current = state.load();
     if (current == reportedState) return "";
-    reportedState = current;
-    return wifiStationStatus();
+    reportedState=current;
+    String result=wifiStationStatus();
+    if(current==State::Connected) bootCycle=false;
+    if(current==State::Failed && bootCycle) {
+        // Keep previous attempt output before changing active profile.
+        // Console owns profile mutation; previous worker has finished.
+        if(staResident && !connectOutstanding && !stopPending) {
+            while(bootAlternateIndex<alternateCount) {
+                const auto &p=bootAlternates[bootAlternateIndex++];
+                if(!valid(p))continue;
+                active=p;source=Source::BuiltIn;
+                result+="[Wi-Fi] Automatic join: configured fallback "+String(bootAlternateIndex)+"\n";
+                return result+startBootJoin();
+            }
+        }
+        bootCycle=false;
+        result+="[Wi-Fi] Automatic join finished; no connected profile\n";
+    }
+    return result;
 }
 
 bool wifiStationCommand(const String &verb, const String &args, String &output)
@@ -573,6 +684,7 @@ bool wifiStationCommand(const String &verb, const String &args, String &output)
         output = "[Wi-Fi] Use stop or d without arguments.\n";
         return true;
     }
+    if(stopping) {bootPending=false;bootCycle=false;}
     if (stopPending || (stopping && (scan != Scan::Idle || state == State::Connecting))) {
         stopPending = true;
         output = "[Wi-Fi] Stop requested. Waiting for radio worker.\n";
@@ -591,6 +703,7 @@ bool wifiStationCommand(const String &verb, const String &args, String &output)
             output = "[Wi-Fi] Wait for the current operation to finish\n";
             return true;
         }
+        bootPending=false;bootCycle=false;
         profileOnly = args.equalsIgnoreCase("profile");
         scan = Scan::Running;
         if (xTaskCreate(scanTask, "wifi-scan", 6144, nullptr, 1, nullptr) != pdPASS) {
@@ -622,6 +735,8 @@ bool wifiStationCommand(const String &verb, const String &args, String &output)
         return true;
     }
 
+    if(connecting && !startingAuto) {bootPending=false;bootCycle=false;}
+    if(connecting) automaticAttempt=startingAuto;
     if (connecting && !observing) observing = WiFi.onEvent(stationEvent) != 0;
     const State pending = connecting ? State::Connecting : State::Disconnecting;
     if (connecting) {
@@ -637,6 +752,7 @@ bool wifiStationCommand(const String &verb, const String &args, String &output)
     if (xTaskCreate(wifiTask, "wifi-sta", 6144, nullptr, 1, nullptr) != pdPASS) {
         state = connecting ? State::Idle : previous;
         if (connecting) attempted = false;
+        if(startingAuto) bootCycle=false;
         output = "[Wi-Fi] Could not start worker\n";
         return true;
     }
