@@ -12,3 +12,8 @@ bool nhNexusArmBoot();
 bool nhNexusCommand(const String &args,String &out);
 String nhNexusUpdate();
 String nhNexusLinkStatus();
+
+uint32_t nhNexusPrompt(uint32_t &digits);
+bool nhNexusAnswer(uint32_t prompt,bool matches);
+bool nhNexusEnrolled();
+const char *nhNexusBadge();

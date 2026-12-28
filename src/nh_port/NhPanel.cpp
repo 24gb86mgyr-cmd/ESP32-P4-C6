@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "NhPanel.h"
+#include "NexusBle.h"
 #include "../NhShell.h"
 
 namespace {
@@ -26,7 +27,8 @@ static constexpr Action radio[]={
 static constexpr Action network[]={
     {"NETINFO","NH NETINFO"},{"C5 LINK","NH C5 LINK"},{"C5 PING","NH C5 PING"},
     {"C5 STATUS","NH C5 STATUS"},{"C5 RESULT","NH C5 RESULT"},{"C5 CANCEL","NH C5 CANCEL"},
-    {"4CAST","NH 4CAST STATUS"},{"C5 HELP","NH HELP"}
+    {"4CAST","NH 4CAST STATUS"},{"C5 HELP","NH HELP"},
+    {"PAIR","@link"},{"STOP NX","NH NEXUS STOP"},{"AUTO ON","@auto"},{"NX STATUS","NH NEXUS NEXUS_STATUS"}
 };
 static constexpr Action system[]={
     {"SYSTEM","NH SYSTEM"},{"MEMORY","NH MEMORY"},{"HEALTH","NH HEALTH"},
@@ -40,12 +42,15 @@ static constexpr View views[]={
     {"BLE","C6 / Mode 13 - explicit discovery only","mode 13","status",0xf85cdd,ble,countof(ble)},
     {"WIFI","C6 / local station - secure setup stays in Terminal","mode 14","status",0x62f5ff,wifi,countof(wifi)},
     {"RADIO","C5 mesh inventory - no local LoRa or GNSS driver","mode 1","NH C5 LINK",0xffcf57,radio,countof(radio)},
-    {"NETWORK","C5 / NEXUS - configure private targets in Terminal","mode 1","NH NETINFO",0xb888ff,network,countof(network)},
+    {"NETWORK","NEXUS via Bluetooth / C5 via gateway or TCP","mode 1","NH NETINFO",0xb888ff,network,countof(network)},
     {"SYSTEM","P4 diagnostics / ADV evidence journal (volatile)","mode 1","NH HEALTH",0x79ff9a,system,countof(system)}
 };
 static_assert(sizeof(views)/sizeof(views[0])==5,"shell card mapping");
 
 lv_obj_t *root=nullptr,*output=nullptr;
+lv_obj_t *linkLabel=nullptr,*autoLabel=nullptr;
+lv_obj_t *pairBox=nullptr,*pairNumber=nullptr;
+uint32_t shownPrompt=0,answeredPrompt=0,pressedPrompt=0;
 NhPanelDispatch send=nullptr;
 String panelLog;
 bool opened=false,dirty=false;
@@ -78,6 +83,14 @@ void onTerminal(lv_event_t *) {closePanel(false);}
 void onAction(lv_event_t *e) {
     const auto *action=static_cast<const Action *>(lv_event_get_user_data(e));
     if(!action||!opened||!send)return;
+    if(!strcmp(action->command,"@link")){
+        send(nhNexusOwnsRadio()?"NH NEXUS LINK":nhNexusEnrolled()?"NH NEXUS START":"NH NEXUS ENROLL");
+        return;
+    }
+    if(!strcmp(action->command,"@auto")){
+        send(nhNexusAutoWanted()?"NH NEXUS AUTO OFF":"NH NEXUS AUTO ON");
+        return;
+    }
     if(!strcmp(action->command,"@setup")) {
         // Existing Wi-Fi credential entry must remain on the trusted local
         // Terminal path rather than a new textbox or the panel panelLog.
@@ -92,10 +105,66 @@ void button(const char *title,int x,int y,int w,lv_event_cb_t handler,void *data
     auto *l=lv_label_create(b);
     lv_obj_set_style_text_font(l,&lv_font_montserrat_14,0);
     lv_label_set_text(l,title);lv_obj_center(l);
+    if(data){
+        const auto *a=static_cast<const Action *>(data);
+        if(!strcmp(a->command,"@link"))linkLabel=l;
+        if(!strcmp(a->command,"@auto"))autoLabel=l;
+    }
     lv_obj_add_event_cb(b,handler,LV_EVENT_CLICKED,data);
 }
 }
 
+static void onComparison(lv_event_t *event){
+    if(lv_event_get_code(event)==LV_EVENT_PRESSED){pressedPrompt=shownPrompt;return;}
+    if(!shownPrompt||pressedPrompt!=shownPrompt)return;
+    pressedPrompt=0;
+    if(nhNexusAnswer(shownPrompt,lv_event_get_user_data(event)!=nullptr)){
+        answeredPrompt=shownPrompt;
+        shownPrompt=0;
+        lv_obj_add_flag(pairBox,LV_OBJ_FLAG_HIDDEN);
+    }
+}
+static void updateComparison(){
+    uint32_t digits=0;
+    const auto id=nhNexusPrompt(digits);
+    if(!id||id==answeredPrompt){
+        if(shownPrompt)lv_obj_add_flag(pairBox,LV_OBJ_FLAG_HIDDEN);
+        shownPrompt=0;
+        return;
+    }
+    if(id==shownPrompt)return;
+    if(!pairBox){
+        pairBox=lv_obj_create(lv_layer_top());
+        lv_obj_set_size(pairBox,800,480);
+        lv_obj_center(pairBox);
+        lv_obj_clear_flag(pairBox,LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_style_bg_color(pairBox,lv_color_hex(0x090515),0);
+        lv_obj_set_style_bg_opa(pairBox,LV_OPA_COVER,0);
+        auto *title=lv_label_create(pairBox);
+        lv_label_set_text(title,"Pair with NEXUS");
+        lv_obj_set_style_text_font(title,&lv_font_montserrat_26,0);
+        lv_obj_set_style_text_color(title,lv_color_hex(0x6af4ff),0);
+        lv_obj_align(title,LV_ALIGN_CENTER,0,-146);
+        pairNumber=lv_label_create(pairBox);
+        lv_obj_set_style_text_font(pairNumber,&lv_font_montserrat_40,0);
+        lv_obj_set_style_text_color(pairNumber,lv_color_hex(0x79ff9a),0);
+        auto *hint=lv_label_create(pairBox);
+        lv_obj_set_style_text_color(hint,lv_color_hex(0xe0ffff),0);
+        lv_obj_set_style_text_font(hint,&lv_font_montserrat_16,0);
+        lv_label_set_text(hint,"Confirm only if the Orange Pi shows the same six digits.");
+        lv_obj_align(hint,LV_ALIGN_CENTER,0,18);
+        for(int i=0;i<2;++i){
+            auto *b=lv_btn_create(pairBox);styleButton(b);
+            lv_obj_set_size(b,210,60);lv_obj_align(b,LV_ALIGN_CENTER,i?120:-120,112);
+            auto *t=lv_label_create(b);lv_label_set_text(t,i?"NUMBERS MATCH":"REJECT");lv_obj_center(t);
+            lv_obj_add_event_cb(b,onComparison,LV_EVENT_PRESSED,nullptr);
+            lv_obj_add_event_cb(b,onComparison,LV_EVENT_CLICKED,i?pairBox:nullptr);
+        }
+    }
+    char displayed[8];snprintf(displayed,sizeof displayed,"%06lu",(unsigned long)digits);
+    lv_label_set_text(pairNumber,displayed);lv_obj_align(pairNumber,LV_ALIGN_CENTER,0,-60);
+    shownPrompt=id;lv_obj_clear_flag(pairBox,LV_OBJ_FLAG_HIDDEN);
+}
 void nhPanelInstall(lv_obj_t *screen,NhPanelDispatch dispatch) {
     if(root||!screen||!dispatch)return;
     send=dispatch;
@@ -115,6 +184,7 @@ bool nhPanelOpen(unsigned index) {
     // Reuse the original terminal lifecycle, then cover it with a separate
     // instrument view. This preserves the Home renderer and keyboard state.
     nh_shell_open_terminal();
+    linkLabel=autoLabel=nullptr;
     lv_obj_clean(root);
     output=nullptr;accent=v.accent;panelLog="";dirty=false;opened=true;
     lv_obj_clear_flag(root,LV_OBJ_FLAG_HIDDEN);
@@ -151,6 +221,15 @@ void nhPanelAppend(const String &line) {
     dirty=true;
 }
 void nhPanelTick() {
+    if(!root)return;
+    updateComparison();
+    nh_shell_network_badge(nhNexusBadge());
+    if(opened&&linkLabel&&autoLabel){
+        const char *link=nhNexusOwnsRadio()?"NX LINK":nhNexusEnrolled()?"START NX":"PAIR";
+        const char *boot=nhNexusAutoWanted()?"DISABLE AUTO":"ENABLE AUTO";
+        if(strcmp(lv_label_get_text(linkLabel),link))lv_label_set_text(linkLabel,link);
+        if(strcmp(lv_label_get_text(autoLabel),boot))lv_label_set_text(autoLabel,boot);
+    }
     if(!opened||!dirty||!output)return;
     const uint32_t now=millis();
     if(uint32_t(now-lastPaint)<75)return;

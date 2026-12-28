@@ -50,9 +50,17 @@ existing paths until separate contract operations are agreed.
 
 After the Pi gateway passes its own trusted enrollment/indication acceptance,
 use an explicitly approved candidate (not a private credentials artifact).
-Choose NH NEXUS ENROLL once with the Pi's physical authorized enrollment
-window; compare the six displayed digits and use NH NEXUS CONFIRM <digits>
-on WEXP. Verify authenticated PING, then NH NEXUS STATUS,
+With the Pi pairing agent in its authorized enrollment window, open
+Network and tap PAIR. Compare the six digits displayed on both devices.
+Tap NUMBERS MATCH only if they agree. REJECT ends enrollment. The comparison
+stays on screen and is never sent through the console by this touch path.
+After authenticated PING and peer persistence, ENABLE AUTO opts into
+subsequent boot discovery. DISABLE AUTO affects future boots. STOP NX ends
+the current session. START NX reconnects an enrolled peer.
+The Network Home badge shows NX READY after gateway verification, NX BUSY
+during discovery or recovery, and NX IDLE for an inactive saved peer.
+Gateway readiness says nothing about the freshness of C5 telemetry.
+The terminal equivalents remain available. Verify authenticated PING, then NH NEXUS STATUS,
 NH NEXUS NEXUS_STATUS, NH NEXUS C5_STATUS. Check that no P4 IP is required,
 the UI remains responsive, disconnect/reconnect works, and wrong-peer pairing
 is rejected. Only then enable NH NEXUS AUTO ON and reboot. AUTO OFF disables
