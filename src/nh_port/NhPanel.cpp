@@ -32,14 +32,15 @@ static constexpr Action system[]={
     {"SYSTEM","NH SYSTEM"},{"MEMORY","NH MEMORY"},{"HEALTH","NH HEALTH"},
     {"POWER","NH POWER"},{"UPTIME","NH UPTIME"},{"CAPS","NH CAPS"},
     {"EV SNAP","LAB EVIDENCE SNAPSHOT"},{"EV PAGE 1","LAB EVIDENCE PAGE 1"},
-    {"EV STATUS","LAB EVIDENCE STATUS"},{"CHRONOS","NH CHRONOS"}
+    {"EV STATUS","LAB EVIDENCE STATUS"},{"CHRONOS","NH CHRONOS"},
+    {"EV EXPORT","LAB EVIDENCE EXPORT"}
 };
 template<size_t N> constexpr unsigned countof(const Action (&)[N]) {return N;}
 static constexpr View views[]={
-    {"BLE","C6 / Mode 13 — explicit discovery only","mode 13","status",0xf85cdd,ble,countof(ble)},
-    {"WIFI","C6 / local station — secure setup stays in Terminal","mode 14","status",0x62f5ff,wifi,countof(wifi)},
-    {"RADIO","C5 mesh inventory — no local LoRa or GNSS driver","mode 1","NH C5 LINK",0xffcf57,radio,countof(radio)},
-    {"NETWORK","C5 / NEXUS — configure private targets in Terminal","mode 1","NH NETINFO",0xb888ff,network,countof(network)},
+    {"BLE","C6 / Mode 13 - explicit discovery only","mode 13","status",0xf85cdd,ble,countof(ble)},
+    {"WIFI","C6 / local station - secure setup stays in Terminal","mode 14","status",0x62f5ff,wifi,countof(wifi)},
+    {"RADIO","C5 mesh inventory - no local LoRa or GNSS driver","mode 1","NH C5 LINK",0xffcf57,radio,countof(radio)},
+    {"NETWORK","C5 / NEXUS - configure private targets in Terminal","mode 1","NH NETINFO",0xb888ff,network,countof(network)},
     {"SYSTEM","P4 diagnostics / ADV evidence journal (volatile)","mode 1","NH HEALTH",0x79ff9a,system,countof(system)}
 };
 static_assert(sizeof(views)/sizeof(views[0])==5,"shell card mapping");

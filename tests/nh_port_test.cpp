@@ -50,6 +50,18 @@ int main() {
     {Reply out(b,sizeof b);assert(core.execute("NH MEMORY",m,out));assert(strstr(b,"HEAP_FREE=12345"));}
     {Reply out(b,sizeof b);assert(core.execute("NH POWER",m,out));assert(strstr(b,"BATTERY_PCT=N/A"));}
 
+    {Reply out(b,sizeof b);assert(core.execute("LAB EVIDENCE EXPORT",m,out));
+     assert(strstr(b,"EDGE_EVIDENCE=1 BOOT=A1234BCD SNAP=2 COUNT=64 PAGES=8"));
+     assert(strstr(b,"EDGE_EVIDENCE_END BOOT=A1234BCD SNAP=2 COUNT=64\n"));
+     unsigned rows=0; for(const char *p=b;(p=strstr(p,"EV|"));p+=3)++rows;
+     assert(rows==64);}
+    {char small[128];Reply out(small,sizeof small);assert(core.execute("NH EVIDENCE EXPORT",m,out));
+     assert(strstr(small,"ERR evidence export buffer too small"));}
+    // Worst-case wire sizes stay below the 6144-byte response budget.
+    {Reply out(b,sizeof b); NH::EvidenceRecord r{UINT64_MAX,UINT32_MAX,UINT32_MAX,UINT32_MAX,UINT32_MAX,UINT16_MAX,UINT16_MAX,UINT8_MAX,UINT8_MAX,UINT8_MAX};
+     for(unsigned i=0;i<64;++i)Core::row(out,r);
+     assert(out.used<=64*92);
+     assert(out.capacity-out.used>200);}
     NH::C5Frame frame;
     frame.reset("1234abcd",true);
     feed(frame,"stray\r\n@C5 BEGIN 1234abcd\r\nPONG\r\n@C5 END 1234abcd\r\n");
