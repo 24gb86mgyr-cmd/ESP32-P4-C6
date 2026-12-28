@@ -49,7 +49,7 @@ static constexpr Capability capabilities[] = {
     {"ZIGBEE/THREAD", "C5 / TARGET REQUIRED", "NH MESH CAPS, STATUS and inventory; jobs not wired"},
     {"MESHCORE", "EXTERNAL / PENDING", "ADV LoRa pager/chat requires remote radio service"},
     {"DICTIONARY", "LOCAL", "existing alias/manual and NH HELP"},
-    {"EVIDENCE", "LOCAL / RAM", "ADV-compatible sampled ring, frozen pages; no archive write"},
+    {"EVIDENCE", "LOCAL / RAM", "ADV-compatible sampled ring, frozen pages and USB export"},
     {"4CAST", "NEXUS / HOST REQUIRED", "ADV 4C2 forecast via private NEXUS; optional C5 legacy verb"},
     {"NEXUS", "PARTIAL", "4CAST HTTP client; WATCHTOWER status requires authenticated transport"},
     {"SENTINEL", "C5 / TARGET REQUIRED", "read-only bridge status; no configuration changes"},
@@ -114,12 +114,18 @@ public:
             (unsigned long)journal.boot,(unsigned long)journal.generation,journal.frozenCount,
             journal.pages(),(unsigned long)journal.frozenDropped);
     }
+    static void row(Reply &out, const NH::EvidenceRecord &r) {
+        out.add("EV|%lu|%llu|%lu|%u|%u|%lu|%lu|%u|%u|%u\n",
+            (unsigned long)r.seq,(unsigned long long)r.ms,(unsigned long)r.heap,
+            unsigned(r.adc),unsigned(r.flags),(unsigned long)r.faults,(unsigned long)r.packets,
+            unsigned(r.satellites),unsigned(r.c5Failures),unsigned(r.surveyCount));
+    }
     bool execute(const char *cmd, const Metrics &m, Reply &out) {
         if (!cmd) return false;
         if (!strcmp(cmd,"NH HELP")) {
             out.add("NIGHT HERON / P4\nNH CAPS | NH SYSTEM | NH MEMORY | NH UPTIME\n"
                     "NH HEALTH | NH POWER | NH SELFTEST | NH CHRONOS | NH NETINFO\n"
-                    "LAB EVIDENCE STATUS | SNAPSHOT | PAGE 1-8\n"
+                    "LAB EVIDENCE STATUS | SNAPSHOT | PAGE 1-8 | EXPORT\n"
                     "NH C5 TARGET <private IPv4> | NH C5 LINK | PING | STATUS\n"
                     "NH C5 RESULT | CANCEL | NH MESH CAPS | STATUS\n"
                     "NH 4CAST HOST <private IPv4> | <ZIP> [C/F] | STATUS | CANCEL\n"
@@ -157,6 +163,14 @@ public:
             meta(out);
         } else if (!strcmp(cmd,"LAB EVIDENCE SNAPSHOT")||!strcmp(cmd,"NH EVIDENCE SNAPSHOT")) {
             tick(m); journal.capture(); meta(out);
+        } else if (!strcmp(cmd,"LAB EVIDENCE EXPORT")||!strcmp(cmd,"NH EVIDENCE EXPORT")) {
+            // At most 64 rows, each <= 92 bytes, plus bounded metadata.
+            // Require a complete buffer: never emit a partially valid archive.
+            if(out.capacity < 6144) {out.add("ERR evidence export buffer too small\n");return true;}
+            tick(m); journal.capture(); meta(out);
+            for(unsigned i=0;i<journal.frozenCount;++i) row(out,journal.frozen[i]);
+            out.add("EDGE_EVIDENCE_END BOOT=%08lX SNAP=%lu COUNT=%u\n",
+                    (unsigned long)journal.boot,(unsigned long)journal.generation,journal.frozenCount);
         } else if (!strncmp(cmd,"LAB EVIDENCE PAGE ",18)||!strncmp(cmd,"NH EVIDENCE PAGE ",17)) {
             unsigned page=0;
             if (!NH::evidencePage(cmd+(cmd[0]=='L'?18:17),page)) {
@@ -169,10 +183,7 @@ public:
             for(unsigned i=0;i<NH::EvidenceJournal::PAGE;++i) {
                 const auto *r=journal.pageRow(page,i);
                 if(!r) break;
-                out.add("EV|%lu|%llu|%lu|%u|%u|%lu|%lu|%u|%u|%u\n",
-                    (unsigned long)r->seq,(unsigned long long)r->ms,(unsigned long)r->heap,
-                    unsigned(r->adc),unsigned(r->flags),(unsigned long)r->faults,(unsigned long)r->packets,
-                    unsigned(r->satellites),unsigned(r->c5Failures),unsigned(r->surveyCount));
+                row(out,*r);
             }
         } else return false;
         return true;
