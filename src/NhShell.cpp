@@ -25,6 +25,7 @@ static const CardDef kCards[kCardCount] = {
     {"SYSTEM", "Info / remote", false},
 };
 
+lv_obj_t *network_badge = nullptr;
 lv_obj_t *home_root = nullptr;
 lv_obj_t *home_btn = nullptr;
 lv_obj_t *term_title = nullptr;
@@ -153,8 +154,9 @@ lv_obj_t *make_card(lv_obj_t *parent, const CardDef &def, lv_event_cb_t cb,
   char number[8];
   snprintf(number, sizeof(number), "%02u", index + 1);
   label_at(btn, number, 14, 10, &lv_font_unscii_8, def.live ? 0x8bffc1 : 0x579575);
-  label_at(btn, def.live ? "READY" : cb ? "OPEN" : "PENDING", 158, 10, &lv_font_unscii_8,
+  auto *badge=label_at(btn, def.live ? "READY" : cb ? "OPEN" : "PENDING", 158, 10, &lv_font_unscii_8,
            def.live ? 0x8bffc1 : 0x579575);
+  if(index==4)network_badge=badge;
   label_at(btn, def.id, 14, 37, &lv_font_montserrat_20,
            accents[index]);
   // Short descriptions fit even at the largest supported font size.
@@ -260,4 +262,9 @@ extern "C" void nh_shell_install(lv_obj_t *screen, lv_obj_t *title, lv_obj_t *to
 
   installed = true;
   nh_shell_show_home();
+}
+
+extern "C" void nh_shell_network_badge(const char *text) {
+  if(network_badge && text && strcmp(lv_label_get_text(network_badge),text))
+    lv_label_set_text(network_badge,text);
 }

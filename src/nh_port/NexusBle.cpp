@@ -3,6 +3,7 @@
 // All radio state and GATT procedures are owned by the NimBLE event loop.
 #include "NexusBle.h"
 #include "NexusFrame.h"
+#include "NexusComparison.h"
 #include <Preferences.h>
 #include <atomic>
 #include <cJSON.h>
@@ -20,7 +21,7 @@ namespace {
 enum class Phase : uint8_t { Idle, Backoff, Scanning, Connecting, Security, Service,
     Characteristics, Descriptor, Subscribe, Ping, Ready, Request, Closing };
 enum class Job : uint8_t { Start, Enroll, Stop, Confirm, Deny, Op };
-struct Work {Job kind; NH1::Op op; uint32_t code;};
+struct Work {Job kind; NH1::Op op; uint32_t code; uint32_t prompt;};
 struct Pin {uint8_t type; uint8_t addr[6];};
 static_assert(sizeof(Pin)==7,"peer identity storage");
 enum class EventKind:uint8_t { Text, SavePin, Response };
@@ -38,7 +39,7 @@ static const char *const ns="nh-nexus";
 static Phase phase=Phase::Idle;
 static bool following=false,enroll=false,confirmed=false,calloutReady=false;
 static uint32_t due=0, enrolledUntil=0, compareCode=0;
-static bool comparePending=false;
+static NH1::Comparison comparison;
 static uint8_t ownType=0, failures=0;
 static uint16_t conn=BLE_HS_CONN_HANDLE_NONE, svcStart=0, svcEnd=0, rx=0, tx=0, txEnd=0, cccd=0;
 static ble_uuid_any_t service{},rxUuid{},txUuid{};
@@ -90,7 +91,7 @@ bool secure(uint16_t h) {
 }
 void resetTransaction() {waiting=false;writing=false;writeOffset=writeLength=0;}
 void scheduleRetry() {
-    resetTransaction();ready=false;comparePending=false;confirmed=false;
+    resetTransaction();ready=false;comparison.clear();confirmed=false;
     conn=BLE_HS_CONN_HANDLE_NONE;svcStart=svcEnd=rx=tx=txEnd=cccd=0;
     if(!following){owns=false;setPhase(Phase::Idle);return;}
     if(enroll&&elapsed(millis(),enrolledUntil)){
@@ -101,8 +102,13 @@ void scheduleRetry() {
 }
 void closeLink(const char *why) {
     if(why)say(why);
-    ready=false;resetTransaction();comparePending=false;
-    if(phase==Phase::Scanning){setPhase(Phase::Closing,5000);ble_gap_disc_cancel();return;}
+    ready=false;resetTransaction();comparison.clear();
+    if(phase==Phase::Scanning){
+        setPhase(Phase::Closing,5000);
+        const int rc=ble_gap_disc_cancel();
+        if(!rc||rc==BLE_HS_EALREADY)scheduleRetry();
+        return;
+    }
     if(phase==Phase::Connecting){setPhase(Phase::Closing,5000);ble_gap_conn_cancel();return;}
     if(conn!=BLE_HS_CONN_HANDLE_NONE) {
         setPhase(Phase::Closing,5000);
@@ -165,10 +171,9 @@ int gap(ble_gap_event *e,void *) {
         if(phase!=Phase::Security||!enroll||e->passkey.params.action!=BLE_SM_IOACT_NUMCMP){
             closeLink("Unexpected pairing request rejected");break;
         }
-        compareCode=e->passkey.params.numcmp;comparePending=true;
-        {char msg[112];snprintf(msg,sizeof msg,
-           "Compare both devices: %06lu. Confirm with NH NEXUS CONFIRM %06lu, or DENY.",
-           (unsigned long)compareCode,(unsigned long)compareCode);say(msg);}
+        compareCode=e->passkey.params.numcmp;
+        comparison.show(compareCode);
+        say("Compare the number on the P4 with the NEXUS pairing agent");
         break;
     case BLE_GAP_EVENT_ENC_CHANGE:
         if(!correctConnection(e->enc_change.conn_handle))break;
@@ -329,12 +334,15 @@ void pump(ble_npl_event *) {
             enrolledUntil=millis()+120000;failures=0;owns=true;
             setPhase(Phase::Backoff,0);
         } else if(w.kind==Job::Confirm||w.kind==Job::Deny){
-            if(!comparePending||!enroll||phase!=Phase::Security){say("No pairing comparison pending");continue;}
+            if(!comparison.active(w.prompt)||!enroll||phase!=Phase::Security||elapsed(millis(),enrolledUntil)||elapsed(millis(),due)){say("No pairing comparison pending");continue;}
             if(w.kind==Job::Confirm&&w.code!=compareCode){say("Comparison mismatch; pairing rejected");}
             ble_sm_io io{};io.action=BLE_SM_IOACT_NUMCMP;
             io.numcmp_accept=(w.kind==Job::Confirm&&w.code==compareCode)?1:0;
-            confirmed=io.numcmp_accept;comparePending=false;
-            if(ble_sm_inject_io(conn,&io)||!confirmed)closeLink("Enrollment denied");
+            confirmed=io.numcmp_accept;comparison.clear();
+            if(ble_sm_inject_io(conn,&io)||!confirmed){
+                following=enroll=false;
+                closeLink("Enrollment denied");
+            }
         } else if(w.kind==Job::Op){
             if(phase==Phase::Ready)beginRequest(w.op,false);
             else say("NEXUS not ready or request pending");
@@ -355,7 +363,8 @@ void pump(ble_npl_event *) {
     ble_npl_callout_reset(&timer,ble_npl_time_ms_to_ticks32(50));
 }
 bool sendJob(Job k,NH1::Op op=NH1::Op::Ping,uint32_t code=0) {
-    Work w{k,op,code};return jobs&&xQueueSend(jobs,&w,0)==pdTRUE;
+    uint32_t digits=0;
+    Work w{k,op,code,comparison.read(digits)};return jobs&&xQueueSend(jobs,&w,0)==pdTRUE;
 }
 }
 
@@ -401,10 +410,23 @@ void nhNexusHostSync(uint8_t type) {
     ble_npl_callout_reset(&timer,ble_npl_time_ms_to_ticks32(50));
 }
 void nhNexusHostReset() {
-    synced=false;ready=false;resetTransaction();conn=BLE_HS_CONN_HANDLE_NONE;
+    synced=false;ready=false;comparison.clear();confirmed=false;resetTransaction();conn=BLE_HS_CONN_HANDLE_NONE;
     if(calloutReady)ble_npl_callout_stop(&timer);
     if(following)setPhase(Phase::Backoff,2000);
     else {owns=false;setPhase(Phase::Idle);}
+}
+uint32_t nhNexusPrompt(uint32_t &digits){return comparison.read(digits);}
+bool nhNexusAnswer(uint32_t prompt,bool matches){
+    uint32_t digits=0;
+    if(!prompt||comparison.read(digits)!=prompt||!jobs||!synced)return false;
+    Work answer{matches?Job::Confirm:Job::Deny,NH1::Op::Ping,digits,prompt};
+    return xQueueSend(jobs,&answer,0)==pdTRUE;
+}
+bool nhNexusEnrolled(){return pinSaved;}
+const char *nhNexusBadge(){
+    if(ready)return "NX READY";
+    if(owns)return "NX BUSY";
+    return pinSaved?"NX IDLE":"OPEN";
 }
 bool nhNexusOwnsRadio(){return owns.load();}
 bool nhNexusReady(){return ready.load();}
