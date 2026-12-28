@@ -761,3 +761,5 @@ bool wifiStationCommand(const String &verb, const String &args, String &output)
     output = connecting ? "[Wi-Fi] Connecting via hosted C6...\n" : "[Wi-Fi] Disconnecting...\n";
     return true;
 }
+
+void wifiStationCancelBootJoin() {bootPending=false;bootCycle=false;}

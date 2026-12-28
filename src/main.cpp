@@ -11,6 +11,7 @@ static CommandHistoryManager recall;
 #include "lvgl_glue.h"
 #include "WifiStation.h"
 #include "nh_port/NhPort.h"
+#include "nh_port/NexusBle.h"
 #include "nh_port/NhPanel.h"
 #include "NhShell.h"
 static lv_obj_t *out,*in,*kb,*toggle,*prompt;
@@ -79,6 +80,9 @@ static QueueHandle_t bleQueue = nullptr;
 static std::atomic<bool> bleReady{false};
 static std::atomic<bool> pulseScan{false};
 static bool bleStarted = false;
+static bool nexusBootPending=false;
+static String nexusStartPending;
+static uint32_t nexusStartAt=0;
 static uint8_t ownAddrType;
 
 static void bleOutput(const char *text) {
@@ -88,13 +92,16 @@ static void bleOutput(const char *text) {
 }
 
 static void bleSync() {
-    bleReady = ble_hs_id_infer_auto(0, &ownAddrType) == 0;
+    const bool ok=ble_hs_id_infer_auto(0, &ownAddrType) == 0;
+    if(ok)nhNexusHostSync(ownAddrType);
+    bleReady=ok;
     bleOutput(bleReady ? "[BLE] READY\n" :
                          "[BLE] ADDRESS ERROR\n");
 }
 
 static void bleReset(int reason) {
     bleReady = false;
+    nhNexusHostReset();
     char b[64];
     snprintf(b,sizeof(b),"[BLE] RESET %d\n",reason);
     bleOutput(b);
@@ -179,6 +186,7 @@ static bool bleCommand(String cmd) {
         }
 
         bleStarted=true;
+        nhNexusConfigureSecurity();
         ble_hs_cfg.sync_cb=bleSync;
         ble_hs_cfg.reset_cb=bleReset;
         Serial.printf("[diag %lu ms] NimBLE host task start begin\r\n", millis());
@@ -191,6 +199,7 @@ static bool bleCommand(String cmd) {
                " ready="+(bleReady?"YES":"NO")+"\n");
 
     } else if(cmd=="scan" || cmd.startsWith("scan ")) {
+        if(nhNexusOwnsRadio()||nexusStartPending.length()){append("[BLE] NEXUS owns the radio. Stop NEXUS first.\n");return true;}
         if(!bleReady) {
             append("[BLE] Run init and wait for READY\n");
             return true;
@@ -236,6 +245,7 @@ static bool bleCommand(String cmd) {
         append(String(pulse ? "[BLE] PULSE/TJ37 SCAN rc=" : "[BLE] SCAN rc=") + rc + "\n");
 
     } else if(cmd=="stop") {
+        if(nhNexusOwnsRadio()||nexusStartPending.length()){append("[BLE] Use NH NEXUS STOP for the gateway.\n");return true;}
         if(bleReady)
             append(String("[BLE] STOP rc=")+
                    ble_gap_disc_cancel()+"\n");
@@ -246,6 +256,38 @@ static bool bleCommand(String cmd) {
     return true;
 }
 
+// Enroll explicitly once; autonomous starts require successful enrollment and
+// operator opt-in. Never start BLE while the Wi-Fi worker is active.
+static void nexusStart(const String &which) {
+    if(nhNexusOwnsRadio()||nexusStartPending.length()){append(nhNexusLinkStatus());return;}
+    if(!wifiCanChangeProfile()){append("[NEXUS] Wi-Fi operation active. Disconnect first.\n");return;}
+    if(bleReady&&ble_gap_disc_active()){append("[NEXUS] Stop manual BLE scan first.\n");return;}
+    wifiStationCancelBootJoin();
+    if(!bleStarted)bleCommand("init");
+    if(!bleStarted){append("[NEXUS] BLE initialization failed; UI preserved.\n");return;}
+    if(bleReady){String result;nhNexusCommand(which,result);append(result);}
+    else {nexusStartPending=which;nexusStartAt=millis();append("[NEXUS] Waiting for BLE host\n");}
+}
+
+static bool nexusDispatch(const String &verb,const String &args) {
+    if(verb!="nh")return false;
+    String a=args;a.trim();a.toUpperCase();
+    if(a=="NEXUS"||a.startsWith("NEXUS ")){
+        String sub=a=="NEXUS"?"":a.substring(6);
+        if(sub=="START"||sub=="ENROLL"){nexusStart(sub);return true;}
+        if(sub=="STOP"){nexusStartPending="";nexusBootPending=false;}
+        String result;nhNexusCommand(sub,result);append(result);return true;
+    }
+    // Keep TCP the original fallback; C5 status runs via authenticated NEXUS
+    // if that transport is actually READY. Never label a NEXUS PING as C5 PONG.
+    if((a=="C5 STATUS"||a=="C5 PING")&&nhNexusReady()){
+        String result;nhNexusCommand("C5_STATUS",result);append(result);return true;
+    }
+    if(a=="C5 LINK"&&nhNexusOwnsRadio()){append(nhNexusLinkStatus());return true;}
+    if(a=="C5 RESULT"&&nhNexusOwnsRadio()){String result;nhNexusCommand("C5_RESULT",result);append(result);return true;}
+    if(a=="C5 CANCEL"&&nhNexusOwnsRadio()){append("[NEXUS] NH1 requests time out within 10 seconds; use NH NEXUS STOP to close the link.\n");return true;}
+    return false;
+}
 static const char *aliases[][2]={{"a","dictionary"},{"c","connect"},{"d","disconnect"},{"e","stop"},{"f","scan"},{"g","characteristics"},{"h","help"},{"i","init"},{"j","manual"},{"k","clear"},{"l","list"},{"m","mode"},{"n","subscribe"},{"p","ping"},{"r","read"},{"s","status"},{"t","history"},{"u","services"},{"v","version"},{"w","write"},{"x","exit"}};
 static constexpr char releaseName[] = "wEXP-32 R01.6.7";
 static const char *modeInfo(int n) {
@@ -401,7 +443,8 @@ static void execute(String cmd,bool fromUSB=false){
  append(String(modes[mode-1])+"> "+history+"\n",!fromUSB);
  String modeOutput;
  String lower=verb+(args.length()?String(" ")+args:String(""));
- if(!selecting && nhPortCommand(verb,args,modeOutput)){append(modeOutput);}
+ if(!selecting && nexusDispatch(verb,args)){}
+ else if(!selecting && nhPortCommand(verb,args,modeOutput)){append(modeOutput);if(verb=="nh"&&args.equalsIgnoreCase("netinfo"))append(nhNexusLinkStatus());}
  else if(verb=="setup" && !selecting && (mode==14 || mode==26)){
      if(args.length()) append("Use setup alone, then enter details on the touchscreen.\n");
      else if(!wifiCanChangeProfile()) append("Wait for scan or disconnect with d first.\n");
@@ -444,11 +487,11 @@ static void execute(String cmd,bool fromUSB=false){
      "P4 touchscreen and USB console | C6 Wi-Fi and BLE\n"
      "PULSE is the watch filter. C5 TCP and Pi SSH pending.\n");
  else if(verb=="mode"&&!args.length()){selecting=true;menu();}
- else if(verb=="exit"){if(mode==13&&bleReady)ble_gap_disc_cancel();mode=1;selecting=false;}
+ else if(verb=="exit"){if(mode==13&&bleReady&&!nhNexusOwnsRadio())ble_gap_disc_cancel();mode=1;selecting=false;}
  else if(verb=="mode"||selecting){
      int v=modeNumber(verb=="mode"?args:verb);
      if(v){
-         if(mode==13&&v!=13&&bleReady)ble_gap_disc_cancel();
+         if(mode==13&&v!=13&&bleReady&&!nhNexusOwnsRadio())ble_gap_disc_cancel();
          mode=v;selecting=false;
          append(String(modes[v-1])+" selected | "+modeInfo(v)+"\n");
      }else append("Enter a mode number 1-26 or name. x cancels.\n");
@@ -457,6 +500,7 @@ static void execute(String cmd,bool fromUSB=false){
  else if(verb=="ping")append("PONG LOCAL P4\n");
  else if(mode==12&&verb=="status")append("[USB] P4 USB-Serial/JTAG console, 115200 baud.\n");
  else if(mode==13&&bleCommand(lower)){}
+ else if((mode==14||mode==26)&&(verb=="connect"||verb=="scan")&&(nhNexusOwnsRadio()||nexusStartPending.length()))append("[Wi-Fi] NEXUS owns the radio. Stop NEXUS first.\n");
  else if((mode==14||(mode==26&&verb!="status"))&&wifiStationCommand(verb,args,modeOutput)){append(modeOutput);}
  else if(verb=="status")append(String("P4 terminal ACTIVE\nC6 BLE initialized=")+(bleStarted?"YES":"NO")+" ready="+(bleReady?"YES":"NO")+"\n"+wifiStationStatus()+"C5 TCP / Pi SSH: pending\n");
  else if(verb=="scan"||verb=="ble")append("For BLE: m 13, i, wait for READY, then scan 15 or scan pulse 15. For Wi-Fi: m 14, then scan.\n");
@@ -489,6 +533,9 @@ void setup(){
     for(auto &a:aliases) aliasManager.add(a[0],a[1]);
     Serial.begin(115200);
     wifiLoadProfile();
+    nhNexusLoad();
+    nexusBootPending=nhNexusAutoWanted();
+    if(nexusBootPending)wifiStationCancelBootJoin();
     nhPortBegin();
     Serial.printf("[diag %lu ms] wEXP-32 R01.6.7 diagnostic boot reset_reason=%d\r\n",
                   millis(), static_cast<int>(esp_reset_reason()));
@@ -507,6 +554,17 @@ void loop(){if(!out){delay(100);return;}lvgl_glue_handler();
         }
         return;
     }
+    if(nexusBootPending&&millis()>=1500){
+        nexusBootPending=false;
+        if(nhNexusArmBoot())nexusStart("START");
+        else append("[NEXUS] Boot guard unavailable; auto-connect withheld\n");
+    }
+    if(nexusStartPending.length()){
+        if(bleReady){String result;nhNexusCommand(nexusStartPending,result);nexusStartPending="";append(result);}
+        else if(uint32_t(millis()-nexusStartAt)>=15000){nexusStartPending="";append("[NEXUS] BLE host sync timeout\n");}
+    }
+    String nexusUpdate=nhNexusUpdate();
+    if(nexusUpdate.length())append(nexusUpdate);
     String wifiUpdate=wifiStationUpdate();
     bool receivedUpdate = wifiUpdate.length() != 0;
     if (receivedUpdate) append(wifiUpdate);
