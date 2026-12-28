@@ -16,7 +16,6 @@ static constexpr char wifiPassword[] = "";
 #endif
 
 namespace {
-// Store both fields in one NVS value, so they cannot be updated separately.
 struct Profile {
     char ssid[33];
     char password[64];
@@ -50,11 +49,17 @@ std::atomic<int> lastResult{WL_IDLE_STATUS};
 State reportedState = State::Idle;
 std::atomic<bool> stopPending{false};
 
-// Event callbacks run on the network task. Never touch LVGL or Serial there.
-// Freeze the observations before issuing our own disconnect on timeout.
 std::atomic<bool> recording{false}, associated{false}, gotIP{false};
 std::atomic<int> reason{-1};
 std::atomic<bool> beginFailed{false}, timedOut{false};
+std::atomic<int> diagScanHits{0};
+std::atomic<int> diagBestRssi{-127};
+std::atomic<int> diagChannel{0};
+std::atomic<int> diagAuth{-1};
+std::atomic<int> diagSeenAuthMask{0};
+std::atomic<bool> diagDirected{false};
+std::atomic<bool> diagProtocolLimited{false};
+std::atomic<bool> diagBssidFound{false};
 bool observing = false;
 bool attempted = false;
 String lastScan = "[Wi-Fi] Scan not run\n";
@@ -68,6 +73,35 @@ void stationEvent(arduino_event_id_t id, arduino_event_info_t info)
         reason = info.wifi_sta_disconnected.reason;
 }
 
+static const char *reasonGuide(int code)
+{
+    switch (code) {
+    case 1:   return "UNSPECIFIED (internal/remote)";
+    case 2:   return "AUTH_EXPIRE";
+    case 15:  return "4WAY_HANDSHAKE_TIMEOUT (often wrong PSK)";
+    case 200: return "BEACON_TIMEOUT";
+    case 201: return "NO_AP_FOUND (scan miss, wrong SSID, or open/PSK mismatch)";
+    case 202: return "AUTH_FAIL";
+    case 203: return "ASSOC_FAIL";
+    case 204: return "HANDSHAKE_TIMEOUT";
+    case 205: return "CONNECTION_FAIL (generic hosted/AP reject)";
+    default:  return nullptr;
+    }
+}
+
+static String authMaskText(int mask)
+{
+    String s;
+    if (mask & 1) s += "OPEN ";
+    if (mask & 2) s += "WEP ";
+    if (mask & 4) s += "WPA ";
+    if (mask & 8) s += "WPA2 ";
+    if (mask & 16) s += "WPA3 ";
+    if (mask & 32) s += "OTHER ";
+    if (!s.length()) s = "none ";
+    return s;
+}
+
 String evidence()
 {
     if (!attempted) return "[Wi-Fi] No connection attempt this boot\n";
@@ -75,16 +109,45 @@ String evidence()
     String out = "[Wi-Fi] Events since connect: ";
     out += associated ? "associated" : "association unobserved";
     out += gotIP ? ", IP acquired\n" : ", IP unobserved\n";
+    out += "[Wi-Fi] Pre-assoc scan hits=" + String(diagScanHits.load());
+    out += " bestRssi=" + String(diagBestRssi.load()) + " dBm";
+    out += " ch=" + String(diagChannel.load());
+    out += diagBssidFound.load() ? " BSSID=yes" : " BSSID=no";
+    out += diagDirected.load() ? " directed=yes" : " directed=no";
+    out += diagProtocolLimited.load() ? " proto=BGN\n" : " proto=default\n";
+    out += "[Wi-Fi] Seen auth for profile SSID: " + authMaskText(diagSeenAuthMask.load()) + "\n";
+    const int auth = diagAuth.load();
+    if (auth >= 0) out += "[Wi-Fi] Chosen BSS auth mode " + String(auth) + "\n";
     const int code = reason.load();
     if (code < 0) return out + "[Wi-Fi] No disconnect reason captured\n";
     const char *name = WiFi.disconnectReasonName(static_cast<wifi_err_reason_t>(code));
-    return out + "[Wi-Fi] Last disconnect reason " + code + " " + (name ? name : "UNKNOWN") + "\n";
+    const char *guide = reasonGuide(code);
+    out += "[Wi-Fi] Last disconnect reason " + String(code) + " ";
+    out += name ? name : "UNKNOWN";
+    if (guide) {
+        out += "\n[Wi-Fi] Reason guide: ";
+        out += guide;
+    }
+    out += "\n";
+    return out;
 }
 
-// Reset stale hosted STA state, discover the exact AP, then try directed
-// association before falling back to an all-channel WPA2-or-better join.
 bool connectStation(const std::string &ssid, const std::string &password, unsigned long timeoutMs)
 {
+    diagScanHits = 0;
+    diagBestRssi = -127;
+    diagChannel = 0;
+    diagAuth = -1;
+    diagSeenAuthMask = 0;
+    diagDirected = false;
+    diagProtocolLimited = false;
+    diagBssidFound = false;
+    beginFailed = false;
+    timedOut = false;
+    associated = false;
+    gotIP = false;
+    reason = -1;
+
     WiFi.persistent(false);
     WiFi.setAutoReconnect(false);
     if (!WiFi.STA.begin(false)) {
@@ -94,20 +157,37 @@ bool connectStation(const std::string &ssid, const std::string &password, unsign
     }
     WiFi.setAutoReconnect(false);
     WiFi.disconnect(false);
-    delay(350);
+    delay(400);
     if (stopPending) return false;
+
     WiFi.setSleep(false);
+#if defined(WIFI_PROTOCOL_11B) && defined(WIFI_PROTOCOL_11G) && defined(WIFI_PROTOCOL_11N)
+    if (WiFi.setProtocol(WIFI_IF_STA, WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N) == ESP_OK)
+        diagProtocolLimited = true;
+#endif
     WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
     WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
     WiFi.setMinSecurity(WIFI_AUTH_WPA2_PSK);
+
     uint8_t ap[6] = {};
     int32_t channel = 0;
     int32_t best = -1000;
-    // Passive discovery matches the verified working manual scanner.
+    int chosenAuth = -1;
+    int hits = 0;
+    int mask = 0;
+
     const int count = WiFi.scanNetworks(false, false, true, 300);
     for (int i = 0; i < count && i < 256; ++i) {
         if (WiFi.SSID(i) != ssid.c_str()) continue;
+        hits++;
         const auto auth = WiFi.encryptionType(i);
+        if (auth == WIFI_AUTH_OPEN) mask |= 1;
+        else if (auth == WIFI_AUTH_WEP) mask |= 2;
+        else if (auth == WIFI_AUTH_WPA_PSK) mask |= 4;
+        else if (auth == WIFI_AUTH_WPA2_PSK || auth == WIFI_AUTH_WPA_WPA2_PSK) mask |= 8;
+        else if (auth == WIFI_AUTH_WPA3_PSK || auth == WIFI_AUTH_WPA2_WPA3_PSK) mask |= 16;
+        else mask |= 32;
+
         if (auth != WIFI_AUTH_WPA2_PSK && auth != WIFI_AUTH_WPA_WPA2_PSK &&
             auth != WIFI_AUTH_WPA3_PSK && auth != WIFI_AUTH_WPA2_WPA3_PSK) continue;
         const int32_t rssi = WiFi.RSSI(i);
@@ -115,38 +195,60 @@ bool connectStation(const std::string &ssid, const std::string &password, unsign
         if (mac && rssi > best) {
             best = rssi;
             channel = WiFi.channel(i);
+            chosenAuth = int(auth);
             memcpy(ap, mac, sizeof(ap));
         }
     }
     WiFi.scanDelete();
+    diagScanHits = hits;
+    diagSeenAuthMask = mask;
+    if (channel > 0) {
+        diagChannel = channel;
+        diagBestRssi = best;
+        diagAuth = chosenAuth;
+        diagBssidFound = true;
+    }
+    delay(200);
     if (stopPending) return false;
-    const unsigned tries = channel > 0 ? 2 : 1;
-    for (unsigned i = 0; i < tries && !stopPending; ++i) {
-        const bool directed = channel > 0 && i == 0;
+
+    auto attempt = [&](bool directed) -> bool {
         recording = true;
-        // STA.begin above waits for the hosted netif to start before connect.
+        associated = false;
+        gotIP = false;
+        reason = -1;
+        diagDirected = directed;
         const bool started = WiFi.STA.connect(ssid.c_str(), password.c_str(),
                                               directed ? channel : 0,
                                               directed ? ap : nullptr);
-        if (started) {
-            const unsigned long start = millis();
-            while (!stopPending && WiFi.status() != WL_CONNECTED &&
-                   millis() - start < timeoutMs) delay(100);
-            lastResult = WiFi.status();
-            if (WiFi.status() == WL_CONNECTED && uint32_t(WiFi.localIP())) return true;
-            timedOut = !stopPending;
-        } else {
+        if (!started) {
             beginFailed = true;
             lastResult = WL_CONNECT_FAILED;
+            recording = false;
+            return false;
         }
+        const unsigned long start = millis();
+        while (!stopPending && WiFi.status() != WL_CONNECTED &&
+               millis() - start < timeoutMs) delay(100);
+        lastResult = WiFi.status();
+        if (WiFi.status() == WL_CONNECTED && uint32_t(WiFi.localIP())) {
+            recording = false;
+            return true;
+        }
+        timedOut = !stopPending;
         recording = false;
         WiFi.disconnect(false);
-        delay(350);
+        delay(400);
+        return false;
+    };
+
+    if (channel > 0) {
+        if (attempt(true)) return true;
+        if (stopPending) return false;
     }
+    if (attempt(false)) return true;
     return false;
 }
 
-// Only the console consumes Done, keeping results stable until printed.
 enum class Scan { Idle, Running, Done };
 std::atomic<Scan> scan{Scan::Idle};
 int scanCount;
@@ -156,8 +258,6 @@ NetworkList networks;
 bool profileOnly = false;
 bool haveList = false;
 
-// SSIDs are untrusted input. Escape control bytes, non-ASCII bytes and backslashes
-// so no name can inject terminal sequences or masquerade as a second row.
 String networkPage(unsigned page)
 {
     if (!haveList) return "[Wi-Fi] Run scan first.\n";
@@ -189,10 +289,7 @@ String networkPage(unsigned page)
 void scanTask(void *)
 {
     WiFi.persistent(false);
-    // scanNetworks enables STA even if connectStation has never run.
     WiFi.setAutoReconnect(false);
-    // Adapted from geo-tp v1.9 WifiService::scanDetailedNetworks.
-    // Use passive discovery and omit unnamed networks.
     networks.reset();
     const char *filter = profileOnly && active.ssid[0] ? active.ssid : nullptr;
     scanCount = WiFi.scanNetworks(false, false, true, 300, 0, filter);
@@ -215,7 +312,6 @@ void wifiTask(void *)
         state = connectStation(active.ssid, active.password, 22000) ? State::Connected : State::Failed;
     } else {
         recording = false;
-        // A hosted STA can be retrying even when our profile state is Idle.
         WiFi.setAutoReconnect(false);
         state = WiFi.enableSTA(false) ? State::Idle : State::DisconnectFailed;
     }
@@ -231,8 +327,6 @@ void wifiLoadProfile()
     Profile stored{};
     if (prefs.getBytesLength(storeKey) == sizeof(stored) &&
         prefs.getBytes(storeKey, &stored, sizeof(stored)) == sizeof(stored) && valid(stored)) {
-        // An explicitly embedded private image is authoritative on boot.
-        // Do not erase existing NVS; a public build can still load it.
         if (!valid(active)) {
             active = stored;
             source = Source::Saved;
@@ -339,8 +433,6 @@ String wifiStationStatus()
 
 String wifiStationUpdate()
 {
-    // Only the console schedules workers. Never tear down STA underneath
-    // a synchronous scan or while begin() is using the hosted transport.
     if (stopPending) {
         if (scan == Scan::Running || state == State::Connecting) return "";
         if (scan == Scan::Done) {
