@@ -17,6 +17,7 @@ static CommandHistoryManager recall;
 #include "nh_port/UplinkKeyboard.h"
 #include "nh_port/UplinkEndpoint.h"
 #include "nh_port/UplinkPairing.h"
+#include "nh_port/UplinkServer.h"
 static void uplinkLocalAction();
 static lv_obj_t *out,*in,*kb,*toggle,*prompt;
 static bool visible=false, selecting=false;
@@ -595,10 +596,10 @@ public:
 static P4UplinkEditor uplinkEditor;
 static NHUplink::Keyboard uplink(uplinkEditor);
 static bool uplinkBusy() { return uplink.state()!=NHLink::SessionState::Idle; }
-static void uplinkLocalAction() { uplinkArm.cancel(); uplink.localAction(); }
+static void uplinkLocalAction() { nhUplinkServerCancel(); uplinkArm.cancel(); uplink.localAction(); }
 static void refreshUplinkIdleControl() {
     if (!uplinkButton) return;
-    if (!uplinkEditor.available()) {
+    if (!nhUplinkServerAvailable() || !uplinkEditor.available()) {
         uplinkArm.cancel();
         lv_obj_add_flag(uplinkButton,LV_OBJ_FLAG_HIDDEN);
     } else if (uplink.state()==NHLink::SessionState::Idle) {
@@ -606,7 +607,7 @@ static void refreshUplinkIdleControl() {
     }
 }
 bool nhUplinkPairingArmed() {
-    return uplinkButton && uplinkEditor.available() &&
+    return nhUplinkServerAvailable() && uplinkButton && uplinkEditor.available() &&
            uplink.state()==NHLink::SessionState::Idle && uplinkArm.armed(millis());
 }
 bool nhUplinkOfferVerified(uint64_t session,uint32_t comparison) {
@@ -647,7 +648,7 @@ static void installUplinkControl(lv_obj_t *screen) {
         uplinkPressedOffer=0;
         uplinkPressedIdle=false;
         if (idlePressed && uplink.state()==NHLink::SessionState::Idle && uplinkEditor.available()) {
-            if (uplinkArm.armed(millis())) uplinkArm.cancel();
+            if (uplinkArm.armed(millis())) { nhUplinkServerCancel(); uplinkArm.cancel(); }
             else uplinkArm.armLocal(millis());
             refreshUplinkIdleControl();
             return;
@@ -676,6 +677,7 @@ static void keyevent(lv_event_t *e){
 static void key(int id,int x,int y,int w,int h,const char *name){auto b=lv_btn_create(kb);style(b);lv_obj_set_style_bg_color(b,lv_color_hex(0x103322),0);lv_obj_set_style_border_width(b,1,0);lv_obj_set_style_bg_color(b,lv_color_hex(0x286344),LV_STATE_PRESSED);lv_obj_set_pos(b,x,y);lv_obj_set_size(b,w,h);auto l=lv_label_create(b);lv_label_set_text(l,name);lv_obj_center(l);if(id<40)keyLabels[id]=l;lv_obj_add_event_cb(b,keyevent,LV_EVENT_CLICKED,(void*)(intptr_t)id);}
 static void keyboard(lv_obj_t *s){kb=lv_obj_create(s);style(kb);lv_obj_set_style_pad_all(kb,0,0);lv_obj_set_style_border_width(kb,0,0);lv_obj_clear_flag(kb,LV_OBJ_FLAG_SCROLLABLE);lv_obj_set_pos(kb,5,282);lv_obj_set_size(kb,790,195);for(int i=0;i<40;i++){int row=i/10,col=i%10;char t[2]={normal[i],0};key(i,col*(row==3?63:79),row*39,row==3?60:76,36,i==9?"DEL":t);}key(40,0,156,88,36,"SHIFT");key(41,91,156,72,36,"SYM");key(42,166,156,72,36,"TAB");key(43,241,156,236,36,"SPACE");key(44,480,156,72,36,"<");key(45,555,156,72,36,">");key(46,633,117,154,75,"ENTER");}
 void setup(){
+    nhUplinkServerBegin();
     for(auto &a:aliases) aliasManager.add(a[0],a[1]);
     Serial.begin(115200);
     wifiLoadProfile();
@@ -703,6 +705,7 @@ void loop(){if(!out){delay(100);return;}lvgl_glue_handler();
         for(int n=0;n<128 && Serial.available();++n) {
             if(Serial.read()==3 && entry!=Entry::None) finishEntry("[Wi-Fi] Setup canceled.\n");
         }
+        nhUplinkServerPump();
         return;
     }
     if(nexusBootPending&&millis()>=1500){
@@ -766,7 +769,8 @@ void loop(){if(!out){delay(100);return;}lvgl_glue_handler();
             }else serialOverflow=true;
         }
     }
-    // Future authenticated worker faults must be delivered here BEFORE tick.
+    nhUplinkServerPump();
+    nhUplinkServerBeforeDrain();
     uplink.tick(millis());
     delay(5);
 }
