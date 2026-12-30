@@ -16,7 +16,6 @@ static CommandHistoryManager recall;
 #include "NhShell.h"
 #include "nh_port/UplinkKeyboard.h"
 #include "nh_port/UplinkEndpoint.h"
-#include "nh_port/UplinkPairing.h"
 static void uplinkLocalAction();
 static lv_obj_t *out,*in,*kb,*toggle,*prompt;
 static bool visible=false, selecting=false;
@@ -523,14 +522,6 @@ static void style(lv_obj_t *o){lv_obj_set_style_bg_color(o,lv_color_hex(0x020906
 static lv_obj_t *uplinkButton=nullptr;
 static bool uplinkTogglePreempted=false;
 static uint64_t uplinkPressedOffer=0;
-static bool uplinkPressedIdle=false;
-static NHUplink::PairingArm uplinkArm;
-static void uplinkLabel(const char *label) {
-    if (!uplinkButton) return;
-    lv_obj_t *text=lv_obj_get_child(uplinkButton,0);
-    if (strcmp(lv_label_get_text(text),label)!=0) lv_label_set_text(text,label);
-    lv_obj_clear_flag(uplinkButton,LV_OBJ_FLAG_HIDDEN);
-}
 class P4UplinkEditor final : public NHUplink::Editor {
     bool priorKeyboard_=false;
 public:
@@ -573,15 +564,8 @@ public:
     }
     void present(NHLink::SessionState state,uint32_t comparison) override {
         if (!uplinkButton) return;
-        if (!nh_shell_is_terminal() || !available()) {
-            lv_obj_add_flag(uplinkButton,LV_OBJ_FLAG_HIDDEN);
-            return;
-        }
-        if (state==NHLink::SessionState::Idle) {
-            uplinkLabel(uplinkArm.armed(millis()) ? "ARMED / CANCEL" : "PAIR ADV");
-            return;
-        }
-        if (state!=NHLink::SessionState::Pending && state!=NHLink::SessionState::Active) {
+        if (!nh_shell_is_terminal() || (state!=NHLink::SessionState::Pending &&
+                                        state!=NHLink::SessionState::Active)) {
             lv_obj_add_flag(uplinkButton,LV_OBJ_FLAG_HIDDEN);
             return;
         }
@@ -589,31 +573,16 @@ public:
         if (state==NHLink::SessionState::Pending)
             snprintf(label,sizeof label,"PAIR %06lu",static_cast<unsigned long>(comparison));
         else snprintf(label,sizeof label,"ADV / STOP");
-        uplinkLabel(label);
+        lv_label_set_text(lv_obj_get_child(uplinkButton,0),label);
+        lv_obj_clear_flag(uplinkButton,LV_OBJ_FLAG_HIDDEN);
     }
 };
 static P4UplinkEditor uplinkEditor;
 static NHUplink::Keyboard uplink(uplinkEditor);
 static bool uplinkBusy() { return uplink.state()!=NHLink::SessionState::Idle; }
-static void uplinkLocalAction() { uplinkArm.cancel(); uplink.localAction(); }
-static void refreshUplinkIdleControl() {
-    if (!uplinkButton) return;
-    if (!uplinkEditor.available()) {
-        uplinkArm.cancel();
-        lv_obj_add_flag(uplinkButton,LV_OBJ_FLAG_HIDDEN);
-    } else if (uplink.state()==NHLink::SessionState::Idle) {
-        uplinkLabel(uplinkArm.armed(millis()) ? "ARMED / CANCEL" : "PAIR ADV");
-    }
-}
-bool nhUplinkPairingArmed() {
-    return uplinkButton && uplinkEditor.available() &&
-           uplink.state()==NHLink::SessionState::Idle && uplinkArm.armed(millis());
-}
+static void uplinkLocalAction() { uplink.localAction(); }
 bool nhUplinkOfferVerified(uint64_t session,uint32_t comparison) {
-    if (!nhUplinkPairingArmed() || !uplinkArm.consume(millis())) return false;
-    const bool accepted=uplink.offerVerified(session,comparison,millis());
-    if (!accepted) refreshUplinkIdleControl();
-    return accepted;
+    return uplinkButton && uplink.offerVerified(session,comparison,millis());
 }
 NHLink::InputResult nhUplinkReceiveVerified(uint64_t session,const uint8_t *frame,size_t length) {
     return uplink.receiveVerified(session,frame,length,millis());
@@ -626,8 +595,8 @@ void nhUplinkTransportFault(uint64_t session) { uplink.transportFault(session); 
 NHLink::SessionState nhUplinkState() { return uplink.state(); }
 uint64_t nhUplinkSession() { return uplink.session(); }
 static void installUplinkControl(lv_obj_t *screen) {
-    // Existing title is left, HOME is x=560, KYBD x=674. The pairing
-    // control is terminal-only; the original Home shell is untouched.
+    // Existing title is left, HOME is x=560, KYBD x=674. Only pending/active
+    // sessions reveal this control; the original Home shell is untouched.
     uplinkButton=lv_btn_create(screen);
     style(uplinkButton);
     lv_obj_set_pos(uplinkButton,350,2);
@@ -637,21 +606,12 @@ static void installUplinkControl(lv_obj_t *screen) {
     lv_obj_center(label);
     lv_obj_add_flag(uplinkButton,LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_event_cb(uplinkButton,[](lv_event_t*) {
-        uplinkPressedIdle=uplink.state()==NHLink::SessionState::Idle;
         uplinkPressedOffer=uplink.state()==NHLink::SessionState::Pending ? uplink.session() : 0;
         if (uplink.state()==NHLink::SessionState::Active) uplinkLocalAction();
     },LV_EVENT_PRESSED,nullptr);
     lv_obj_add_event_cb(uplinkButton,[](lv_event_t*) {
         const uint64_t pressed=uplinkPressedOffer;
-        const bool idlePressed=uplinkPressedIdle;
         uplinkPressedOffer=0;
-        uplinkPressedIdle=false;
-        if (idlePressed && uplink.state()==NHLink::SessionState::Idle && uplinkEditor.available()) {
-            if (uplinkArm.armed(millis())) uplinkArm.cancel();
-            else uplinkArm.armLocal(millis());
-            refreshUplinkIdleControl();
-            return;
-        }
         // A press started on an expired/changed offer cannot approve another.
         if (pressed && uplink.state()==NHLink::SessionState::Pending &&
             pressed==uplink.session()) uplink.approveLocal(pressed,millis());
@@ -689,12 +649,10 @@ void setup(){
     nh_shell_install(s, title, toggle, out, prompt, in, kb, nh_layout);
     nhPanelInstall(s, [](const char *command){uplinkLocalAction();execute(String(command));});
     installUplinkControl(s);
-    refreshUplinkIdleControl();
     serialPrompt();}
 void loop(){if(!out){delay(100);return;}lvgl_glue_handler();
     // Physical and USB input win before remote events are drained.
     if(Serial.available() || entry!=Entry::None || !nh_shell_is_terminal()) uplinkLocalAction();
-    refreshUplinkIdleControl();
     nhPanelTick();
     static uint32_t nhPollAt=0;
     if(uint32_t(millis()-nhPollAt)>=250){nhPollAt=millis();nhPortTick(bleReady&&ble_gap_disc_active());}

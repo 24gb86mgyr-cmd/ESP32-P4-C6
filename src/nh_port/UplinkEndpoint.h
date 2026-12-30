@@ -6,8 +6,6 @@
 // these functions. Offer only if the operator has locally armed pairing;
 // the comparison must be bound to the verified peer/channel, not a PIN
 // used as the sole authenticator. All functions run in main/LVGL context.
-// Foreground-only check; offers consume one locally armed 30-second window.
-bool nhUplinkPairingArmed();
 bool nhUplinkOfferVerified(uint64_t session, uint32_t comparison);
 NHLink::InputResult nhUplinkReceiveVerified(uint64_t session, const uint8_t *frame, size_t length);
 bool nhUplinkHeartbeatVerified(uint64_t session);
