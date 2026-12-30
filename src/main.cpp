@@ -14,6 +14,9 @@ static CommandHistoryManager recall;
 #include "nh_port/NexusBle.h"
 #include "nh_port/NhPanel.h"
 #include "NhShell.h"
+#include "nh_port/UplinkKeyboard.h"
+#include "nh_port/UplinkEndpoint.h"
+static void uplinkLocalAction();
 static lv_obj_t *out,*in,*kb,*toggle,*prompt;
 static bool visible=false, selecting=false;
 static int mode=1;
@@ -66,6 +69,7 @@ static void append(String s, bool mirror=true){nhPanelAppend(s);logbuf+=s; if(lo
 static void layout(bool show){visible=show; if(show)lv_obj_clear_flag(kb,LV_OBJ_FLAG_HIDDEN);else lv_obj_add_flag(kb,LV_OBJ_FLAG_HIDDEN);lv_obj_set_height(out,show?210:406);lv_obj_set_y(in,show?244:440);lv_obj_set_y(prompt,show?251:447);lv_label_set_text(lv_obj_get_child(toggle,0),show?"v HIDE":"^ KYBD");}
 static void nh_layout() {
     if (nh_shell_is_terminal()) layout(visible);
+    else uplinkLocalAction();
 }
 
 #include <atomic>
@@ -512,12 +516,114 @@ static void execute(String cmd,bool fromUSB=false){
 }
 static void submit(){String s=lv_textarea_get_text(in);lv_textarea_set_text(in,"");execute(s);}
 static void style(lv_obj_t *o){lv_obj_set_style_bg_color(o,lv_color_hex(0x020906),0);lv_obj_set_style_text_color(o,lv_color_hex(0x36ff98),0);lv_obj_set_style_border_color(o,lv_color_hex(0x31885b),0);lv_obj_set_style_text_font(o,&lv_font_unscii_16,0);lv_obj_set_style_radius(o,3,0);}
+// UPLINK A1: the original LVGL editor and submit() remain the only
+// touchscreen command path. No transport, listener or pairing enrollment
+// is installed by this patch. Idle terminal and Home retain their layout.
+static lv_obj_t *uplinkButton=nullptr;
+static bool uplinkTogglePreempted=false;
+static uint64_t uplinkPressedOffer=0;
+class P4UplinkEditor final : public NHUplink::Editor {
+    bool priorKeyboard_=false;
+public:
+    bool available() const override {
+        return in && kb && out && nh_shell_is_terminal() && entry==Entry::None &&
+               !serialbuf.length() && !serialOverflow && !Serial.available();
+    }
+    bool snapshot(char *text,size_t cap,size_t &cursor) const override {
+        if (!in || entry!=Entry::None) return false;
+        const char *current=lv_textarea_get_text(in);
+        size_t n=strlen(current);
+        if (n>=cap) return false;
+        memcpy(text,current,n+1);
+        cursor=lv_textarea_get_cursor_pos(in);
+        return cursor<=n;
+    }
+    void edit(const NHLink::Event &event) override {
+        using NHLink::Kind;
+        switch(event.kind) {
+        case Kind::Text: lv_textarea_add_char(in,event.text); break;
+        case Kind::Backspace: lv_textarea_del_char(in); break;
+        case Kind::Left: lv_textarea_cursor_left(in); break;
+        case Kind::Right: lv_textarea_cursor_right(in); break;
+        case Kind::Escape: lv_textarea_set_text(in,""); break;
+        default: break; // Enter is the native submit callback below.
+        }
+    }
+    void submit() override { ::submit(); }
+    void beginRemote() override {
+        priorKeyboard_=visible;
+        layout(false);
+    }
+    void endRemote(bool clearOwnedDraft) override {
+        // A dispatched setup command may have started local-only entry.
+        // Do not touch the credential field or its visible keyboard.
+        if (entry!=Entry::None) return;
+        if (clearOwnedDraft && in) lv_textarea_set_text(in,"");
+        if (nh_shell_is_terminal()) layout(priorKeyboard_);
+        else visible=priorKeyboard_; // Home already hid the terminal widgets.
+    }
+    void present(NHLink::SessionState state,uint32_t comparison) override {
+        if (!uplinkButton) return;
+        if (!nh_shell_is_terminal() || (state!=NHLink::SessionState::Pending &&
+                                        state!=NHLink::SessionState::Active)) {
+            lv_obj_add_flag(uplinkButton,LV_OBJ_FLAG_HIDDEN);
+            return;
+        }
+        char label[32];
+        if (state==NHLink::SessionState::Pending)
+            snprintf(label,sizeof label,"PAIR %06lu",static_cast<unsigned long>(comparison));
+        else snprintf(label,sizeof label,"ADV / STOP");
+        lv_label_set_text(lv_obj_get_child(uplinkButton,0),label);
+        lv_obj_clear_flag(uplinkButton,LV_OBJ_FLAG_HIDDEN);
+    }
+};
+static P4UplinkEditor uplinkEditor;
+static NHUplink::Keyboard uplink(uplinkEditor);
+static bool uplinkBusy() { return uplink.state()!=NHLink::SessionState::Idle; }
+static void uplinkLocalAction() { uplink.localAction(); }
+bool nhUplinkOfferVerified(uint64_t session,uint32_t comparison) {
+    return uplinkButton && uplink.offerVerified(session,comparison,millis());
+}
+NHLink::InputResult nhUplinkReceiveVerified(uint64_t session,const uint8_t *frame,size_t length) {
+    return uplink.receiveVerified(session,frame,length,millis());
+}
+bool nhUplinkHeartbeatVerified(uint64_t session) {
+    return uplink.heartbeatVerified(session,millis());
+}
+void nhUplinkDisconnect(uint64_t session) { uplink.disconnect(session); }
+void nhUplinkTransportFault(uint64_t session) { uplink.transportFault(session); }
+NHLink::SessionState nhUplinkState() { return uplink.state(); }
+uint64_t nhUplinkSession() { return uplink.session(); }
+static void installUplinkControl(lv_obj_t *screen) {
+    // Existing title is left, HOME is x=560, KYBD x=674. Only pending/active
+    // sessions reveal this control; the original Home shell is untouched.
+    uplinkButton=lv_btn_create(screen);
+    style(uplinkButton);
+    lv_obj_set_pos(uplinkButton,350,2);
+    lv_obj_set_size(uplinkButton,198,30);
+    auto label=lv_label_create(uplinkButton);
+    lv_label_set_text(label,"PAIR");
+    lv_obj_center(label);
+    lv_obj_add_flag(uplinkButton,LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_event_cb(uplinkButton,[](lv_event_t*) {
+        uplinkPressedOffer=uplink.state()==NHLink::SessionState::Pending ? uplink.session() : 0;
+        if (uplink.state()==NHLink::SessionState::Active) uplinkLocalAction();
+    },LV_EVENT_PRESSED,nullptr);
+    lv_obj_add_event_cb(uplinkButton,[](lv_event_t*) {
+        const uint64_t pressed=uplinkPressedOffer;
+        uplinkPressedOffer=0;
+        // A press started on an expired/changed offer cannot approve another.
+        if (pressed && uplink.state()==NHLink::SessionState::Pending &&
+            pressed==uplink.session()) uplink.approveLocal(pressed,millis());
+    },LV_EVENT_CLICKED,nullptr);
+}
 static bool shift=false,sym=false;
 static lv_obj_t *keyLabels[40];
 static const char *normal="123456789 qwertyuiopasdfghjkl0zxcvbnm,./";
 static const char *symbols="!@#$%^&*( -_=+[]{}|\\:;'\"<>?/~`)xcvbnm,./";
 static void refreshKeys(){for(int i=0;i<40;i++){if(i==9)continue;char c=(sym?symbols:normal)[i];char text[2]={char(shift?toupper(c):c),0};lv_label_set_text(keyLabels[i],text);}}
 static void keyevent(lv_event_t *e){
+    uplinkLocalAction();
     int id=(intptr_t)lv_event_get_user_data(e);
     if(entry!=Entry::None && id!=40 && id!=41) {
         char c=id==43?' ':id<40?(sym?symbols:normal)[id]:0;
@@ -539,11 +645,14 @@ void setup(){
     nhPortBegin();
     Serial.printf("[diag %lu ms] wEXP-32 R01.6.7 diagnostic boot reset_reason=%d\r\n",
                   millis(), static_cast<int>(esp_reset_reason()));
-    if(board_p4_display_init()!=ESP_OK)return;if(!lvgl_glue_start(false))return;lv_obj_t *s=lv_scr_act();style(s);lv_obj_clear_flag(s,LV_OBJ_FLAG_SCROLLABLE);auto title=lv_label_create(s);style(title);lv_label_set_text(title,"wEXP-32   R01.6.7");lv_obj_set_pos(title,10,8);toggle=lv_btn_create(s);style(toggle);lv_obj_set_size(toggle,120,30);lv_obj_set_pos(toggle,674,2);auto t=lv_label_create(toggle);lv_obj_center(t);lv_obj_add_event_cb(toggle,[](lv_event_t*){layout(!visible);},LV_EVENT_CLICKED,nullptr);out=lv_textarea_create(s);style(out);lv_obj_set_pos(out,5,34);lv_obj_set_width(out,790);lv_obj_clear_flag(out,LV_OBJ_FLAG_CLICK_FOCUSABLE);lv_obj_set_style_opa(out,LV_OPA_TRANSP,LV_PART_CURSOR);prompt=lv_label_create(s);style(prompt);lv_obj_set_x(prompt,8);lv_label_set_text(prompt,"HIZ>");in=lv_textarea_create(s);style(in);lv_textarea_set_one_line(in,true);lv_obj_set_size(in,680,36);lv_obj_set_x(in,114);lv_obj_set_style_anim_time(in,800,LV_PART_CURSOR);lv_obj_add_event_cb(in,[](lv_event_t*){layout(true);},LV_EVENT_CLICKED,nullptr);keyboard(s);layout(false);append("wEXP-32\nFork of geo-tp ESP32-Bit-Pirate v1.9 (MIT)\n\nP4 / C6 - Remote C5 - Remote Pi\nls -Al | help | manual | alias | about\nTouch the input field to type.\n\n");
+    if(board_p4_display_init()!=ESP_OK)return;if(!lvgl_glue_start(false))return;lv_obj_t *s=lv_scr_act();style(s);lv_obj_clear_flag(s,LV_OBJ_FLAG_SCROLLABLE);auto title=lv_label_create(s);style(title);lv_label_set_text(title,"wEXP-32   R01.6.7");lv_obj_set_pos(title,10,8);toggle=lv_btn_create(s);style(toggle);lv_obj_set_size(toggle,120,30);lv_obj_set_pos(toggle,674,2);auto t=lv_label_create(toggle);lv_obj_center(t);lv_obj_add_event_cb(toggle,[](lv_event_t*){uplinkTogglePreempted=uplinkBusy();if(uplinkTogglePreempted)uplinkLocalAction();},LV_EVENT_PRESSED,nullptr);lv_obj_add_event_cb(toggle,[](lv_event_t*){const bool takeLocal=uplinkTogglePreempted||uplinkBusy();uplinkTogglePreempted=false;uplinkLocalAction();layout(takeLocal?true:!visible);},LV_EVENT_CLICKED,nullptr);out=lv_textarea_create(s);style(out);lv_obj_set_pos(out,5,34);lv_obj_set_width(out,790);lv_obj_clear_flag(out,LV_OBJ_FLAG_CLICK_FOCUSABLE);lv_obj_set_style_opa(out,LV_OPA_TRANSP,LV_PART_CURSOR);prompt=lv_label_create(s);style(prompt);lv_obj_set_x(prompt,8);lv_label_set_text(prompt,"HIZ>");in=lv_textarea_create(s);style(in);lv_textarea_set_one_line(in,true);lv_obj_set_size(in,680,36);lv_obj_set_x(in,114);lv_obj_set_style_anim_time(in,800,LV_PART_CURSOR);lv_obj_add_event_cb(in,[](lv_event_t*){uplinkLocalAction();},LV_EVENT_PRESSED,nullptr);lv_obj_add_event_cb(in,[](lv_event_t*){uplinkLocalAction();layout(true);},LV_EVENT_CLICKED,nullptr);keyboard(s);layout(false);append("wEXP-32\nFork of geo-tp ESP32-Bit-Pirate v1.9 (MIT)\n\nP4 / C6 - Remote C5 - Remote Pi\nls -Al | help | manual | alias | about\nTouch the input field to type.\n\n");
     nh_shell_install(s, title, toggle, out, prompt, in, kb, nh_layout);
-    nhPanelInstall(s, [](const char *command){execute(String(command));});
+    nhPanelInstall(s, [](const char *command){uplinkLocalAction();execute(String(command));});
+    installUplinkControl(s);
     serialPrompt();}
 void loop(){if(!out){delay(100);return;}lvgl_glue_handler();
+    // Physical and USB input win before remote events are drained.
+    if(Serial.available() || entry!=Entry::None || !nh_shell_is_terminal()) uplinkLocalAction();
     nhPanelTick();
     static uint32_t nhPollAt=0;
     if(uint32_t(millis()-nhPollAt)>=250){nhPollAt=millis();nhPortTick(bleReady&&ble_gap_disc_active());}
@@ -615,5 +724,7 @@ void loop(){if(!out){delay(100);return;}lvgl_glue_handler();
             }else serialOverflow=true;
         }
     }
+    // Future authenticated worker faults must be delivered here BEFORE tick.
+    uplink.tick(millis());
     delay(5);
 }
