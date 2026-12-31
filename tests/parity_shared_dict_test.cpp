@@ -1,52 +1,69 @@
-// Host regression for NhSharedDict.h
+// Host regression for NhSharedDict.h — expanded coverage
 // g++ -std=c++17 -Isrc tests/parity_shared_dict_test.cpp -o /tmp/parity_dict && /tmp/parity_dict
 #include "../src/nh_port/NhSharedDict.h"
 #include <cassert>
 #include <cstdio>
 #include <cstring>
 
+static void expect(const char* in, const char* expected) {
+    char buf[128];
+    snprintf(buf, sizeof buf, "%s", in);
+    assert(NHShared::expand(buf, sizeof buf));
+    assert(!strcmp(buf, expected));
+}
+
 int main() {
     char buf[128];
+
+    // Normalize
     assert(NHShared::normalize("help", buf, sizeof buf));
     assert(!strcmp(buf, "HELP"));
+    assert(NHShared::normalize("  m   14  ", buf, sizeof buf));
+    assert(!strcmp(buf, "M 14"));
 
-    snprintf(buf, sizeof buf, "h");
+    // Core aliases
+    expect("h", "HELP");
+    expect("d", "DICT");
+    expect("a", "ALIASES");
+    expect("sys", "SYSTEM");
+    expect("mem", "MEMORY");
+    expect("up", "UPTIME");
+    expect("pwr", "POWER");
+    expect("net", "NETINFO");
+    expect("cap", "CAPS");
+    expect("hl", "HEALTH");
+    expect("st", "SELFTEST");
+    expect("ch", "CHRONOS");
+    expect("les", "LAB EVIDENCE STATUS");
+    expect("lef", "LAB EVIDENCE SNAPSHOT");
+    expect("lep 3", "LAB EVIDENCE PAGE 3");
+    expect("m 14", "MODE 14");
+    expect("4c 02129", "4CAST 02129");
+    expect("4c", "4CAST");
+
+    // Special forms from ADV baseline
+    expect("ALS", "DICT");
+    expect("ALIAS", "DICT");
+    expect("WEXP P", "C5 PING");
+    expect("WEXP", "C5 INFO");
+    expect("?", "HELP");
+    expect("ls", "DICT");
+
+    // Argument preservation
+    expect("lep 1", "LAB EVIDENCE PAGE 1");
+    expect("m 26", "MODE 26");
+
+    // Malformed / edge
+    snprintf(buf, sizeof buf, "");
+    assert(NHShared::expand(buf, sizeof buf)); // empty stays empty or normalizes safely
+    snprintf(buf, sizeof buf, "   ");
     assert(NHShared::expand(buf, sizeof buf));
-    assert(!strcmp(buf, "HELP"));
 
-    snprintf(buf, sizeof buf, "lep 1");
+    // Unknown stays as-is after normalize
+    snprintf(buf, sizeof buf, "unknowncmd");
     assert(NHShared::expand(buf, sizeof buf));
-    assert(!strcmp(buf, "LAB EVIDENCE PAGE 1"));
+    assert(!strcmp(buf, "UNKNOWNCMD"));
 
-    snprintf(buf, sizeof buf, "sys");
-    assert(NHShared::expand(buf, sizeof buf));
-    assert(!strcmp(buf, "SYSTEM"));
-
-    // ARGUS differential cases
-    snprintf(buf, sizeof buf, "ALS");
-    assert(NHShared::expand(buf, sizeof buf));
-    assert(!strcmp(buf, "DICT"));
-
-    snprintf(buf, sizeof buf, "ALIAS");
-    assert(NHShared::expand(buf, sizeof buf));
-    assert(!strcmp(buf, "DICT"));
-
-    snprintf(buf, sizeof buf, "A");
-    assert(NHShared::expand(buf, sizeof buf));
-    assert(!strcmp(buf, "ALIASES"));
-
-    snprintf(buf, sizeof buf, "M 14");
-    assert(NHShared::expand(buf, sizeof buf));
-    assert(!strcmp(buf, "MODE 14"));
-
-    snprintf(buf, sizeof buf, "4C 02129");
-    assert(NHShared::expand(buf, sizeof buf));
-    assert(!strcmp(buf, "4CAST 02129"));
-
-    snprintf(buf, sizeof buf, "WEXP P");
-    assert(NHShared::expand(buf, sizeof buf));
-    assert(!strcmp(buf, "C5 PING"));
-
-    printf("NhSharedDict host tests PASS (including ARGUS discrepancies)\n");
+    printf("NhSharedDict expanded host tests PASS\n");
     return 0;
 }
