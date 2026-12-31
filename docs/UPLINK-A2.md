@@ -58,24 +58,36 @@ is reported back through mirror row 0 so the ADV operator sees the change
 without any new LVGL style, widget, or animation. `Open`, `Home` and `Terminal`
 call the same shell entry points the local UI calls.
 
-## View changes end remote input ownership
+## View changes release the editor, not the session
 
-`Open`, `Home` and `Terminal` change the active view. The existing input
-contract gives keyboard ownership to exactly one surface, and a view change
-must release it — otherwise a remote session would keep typing into a widget
-that no longer exists.
+`Open`, `Home` and `Terminal` change the active view. The input contract still
+gives keyboard ownership to exactly one surface, so a view change releases the
+terminal editor — otherwise a remote session would keep typing into a widget
+that no longer exists. What changes is scope: the release is of terminal editor
+ownership only. The authenticated control session continues, the transport stays
+up, and the ADV can keep navigating without reconnecting or re-authorizing.
 
-The P4 therefore releases remote ownership before switching views and the
-transport session closes. This is deliberate, fail-closed behaviour preserved
-from A1 rather than a regression, and it applies identically to view changes
-caused locally. The ADV reconnects through its bounded retry schedule and must
-still obtain physical authorization; nothing about the release shortens or
-bypasses the consent step.
+The adapter implements this with `Keyboard::detachRemote()`: it clears only the
+remotely owned draft, drops the editor, and leaves the session gate untouched.
+When an eligible terminal is on screen again the adapter reacquires ownership
+itself (`beginRemote`), but only if the local draft is untouched; a local draft
+always wins. Local override stays absolute — a local action on the P4 ends the
+session regardless of editor state.
 
-Persisting a control session across P4 view changes would require redefining
-which surface owns input after the switch. That is an ownership-contract
-decision, not a transport detail, so it is left to the architectural owners
-rather than changed here.
+Remote text is restricted to eligible terminal surfaces. A text record that
+arrives while the editor is detached is a protocol fault, not a silent drop: the
+session ends, nothing is typed, and the ADV must pair again. Sensitive
+configuration remains local-only, so it is never an eligible text surface.
+
+A view change caused locally is unchanged: it releases the editor, and because
+`uplinkLocalAction()` also cancels the session, remote authority ends as before.
+
+## Mirror egress is subordinate to keyboard traffic
+
+Mirror rows are drained by the transport worker at most four per read cycle and
+only while no inbound input record is waiting, so a mirror burst can never delay
+a keystroke or a navigation event. Rows are best-effort: the outbox drops the
+oldest row when full and is cleared at every session boundary.
 
 ## Output mirroring (`Display=7`, P4 to ADV only)
 

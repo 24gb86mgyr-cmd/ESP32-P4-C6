@@ -21,6 +21,7 @@ static CommandHistoryManager recall;
 #include "nh_port/UplinkNav.h"
 #include "nh_port/UplinkMirror.h"
 static void uplinkLocalAction();
+static bool uplinkRemoteTransition=false;
 static lv_obj_t *out,*in,*kb,*toggle,*prompt;
 static bool visible=false, selecting=false;
 static int mode=1;
@@ -598,7 +599,13 @@ public:
 static P4UplinkEditor uplinkEditor;
 static NHUplink::Keyboard uplink(uplinkEditor);
 static bool uplinkBusy() { return uplink.state()!=NHLink::SessionState::Idle; }
-static void uplinkLocalAction() { nhUplinkServerCancel(); uplinkArm.cancel(); uplink.localAction(); }
+static void uplinkLocalAction() {
+    // A remote, authorized view change keeps the control session and the
+    // transport; only the editor is released. Genuine local input still wins
+    // and cancels everything below.
+    if (uplinkRemoteTransition) { uplink.transition(); return; }
+    nhUplinkServerCancel(); uplinkArm.cancel(); uplink.localAction();
+}
 static void refreshUplinkIdleControl() {
     if (!uplinkButton) return;
     if (!nhUplinkServerAvailable() || !uplinkEditor.available()) {
@@ -657,7 +664,8 @@ bool nhUplinkNavVerified(uint64_t session,NHLink::NavAction action){
     if(session!=nhUplinkSession()||nhUplinkState()!=NHLink::SessionState::Active)
         return false;
     unsigned opened=0;
-    switch(uplinkNav.apply(action,opened)) {
+    const NHUplink::NavEffect effect=uplinkNav.apply(action,opened);
+    switch(effect) {
     case NHUplink::NavEffect::None: return false;
     case NHUplink::NavEffect::Focus:
         uplinkMirrorStatus(); return true;
@@ -679,15 +687,18 @@ bool nhUplinkNavVerified(uint64_t session,NHLink::NavAction action){
     case NHUplink::NavEffect::MirrorOff:
         uplinkMirror.authorize(false);return true;
     case NHUplink::NavEffect::Open:
-        // Releasing remote input first preserves the existing cleanup contract
-        // and never erases a field opened by the selected module.
-        uplinkLocalAction();
-        if(opened==0) nh_shell_open_terminal(); else nhPanelOpen(opened);
-        return true;
     case NHUplink::NavEffect::Home:
-        uplinkLocalAction();nh_shell_show_home();return true;
-    case NHUplink::NavEffect::Terminal:
-        uplinkLocalAction();nh_shell_open_terminal();return true;
+    case NHUplink::NavEffect::Terminal: {
+        // Remote view changes release the editor but keep the authenticated
+        // session, so navigation continues without tearing down the transport.
+        uplinkRemoteTransition=true;
+        if(effect==NHUplink::NavEffect::Home)nh_shell_show_home();
+        else if(effect==NHUplink::NavEffect::Terminal)nh_shell_open_terminal();
+        else if(opened==0)nh_shell_open_terminal();
+        else nhPanelOpen(opened);
+        uplinkRemoteTransition=false;
+        return true;
+    }
     }
     return false;
 }

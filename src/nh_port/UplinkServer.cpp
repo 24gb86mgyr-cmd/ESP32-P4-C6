@@ -196,9 +196,10 @@ void runConnection(uint32_t ip){
         }
         if(count&&!mailbox.pushBatch(batch,count))return;
         if(count)lastValid=millis();
-        // Bounded mirror egress: at most four rows per read cycle, never a
-        // reason to drop input and never retried after a close.
-        for(unsigned i=0;i<4;++i){
+        // Bounded mirror egress, subordinate to keyboard traffic: while any
+        // inbound input is waiting, mirror rows wait a cycle. Never a reason to
+        // drop input, and never retried after a close.
+        for(unsigned i=0;i<4&&!mailbox.queued();++i){
             Record row{};
             if(!mailbox.popDisplay(row))break;
             if(!tls.sendRecord(row))return;
@@ -287,8 +288,9 @@ void nhUplinkServerPump(){
                 uint8_t bytes[WireSize]{};
                 if(!encode(r.event,bytes,sizeof bytes)||nhUplinkReceiveVerified(s.session,bytes,sizeof bytes)!=InputResult::Accepted)revoke(s.session);
             }else if(r.kind==RecordKind::Nav){
-                // Navigation is applied by the foreground adapter; a view
-                // change ends keyboard ownership and therefore the session.
+                // Navigation is applied by the foreground adapter and is
+                // authorized by the control session, so a remote view change
+                // releases the editor without ending the session.
                 if(!nhUplinkNavVerified(s.session,r.nav))revoke(s.session);
             }else revoke(s.session);
         }

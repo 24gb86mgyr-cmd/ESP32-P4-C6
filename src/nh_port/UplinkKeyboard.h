@@ -60,6 +60,17 @@ class Keyboard {
         }
         settling_ = false;
     }
+    // Release the editor while the authorized control session continues. Used
+    // by a remote view change: the transport stays up, navigation stays
+    // authorized, but no keystroke can reach a surface that is not the
+    // terminal. Only the remotely owned draft is cleared.
+    void detachRemote() {
+        if (!owns_) return;
+        const bool clear = matches();
+        owns_ = false;
+        resetShadow();
+        editor_.endRemote(clear);
+    }
     void fail(bool preserveUnexpectedDraft = false) {
         if (preserveUnexpectedDraft) owns_ = false;
         else forceClear_ = true;
@@ -123,13 +134,19 @@ public:
 
     InputResult receiveVerified(uint64_t id, const uint8_t *frame, size_t size,
                                 uint32_t now) {
-        if (!editor_.available()) localAction();
+        if (!editor_.available()) {
+            // No eligible terminal is on screen: a text record here is a
+            // protocol violation, not something to queue for later.
+            detachRemote();
+            fail(true);
+            return InputResult::Ended;
+        }
         auto result = gate_.receive(id, frame, size, now);
         settle();
         return result;
     }
     bool heartbeatVerified(uint64_t id, uint32_t now) {
-        if (!editor_.available()) localAction();
+        if (!editor_.available()) detachRemote();
         bool ok = gate_.heartbeat(id, now);
         settle();
         return ok;
@@ -137,13 +154,34 @@ public:
     void disconnect(uint64_t id) { gate_.disconnect(id); settle(); }
     void transportFault(uint64_t id) { gate_.adapterFault(id); settle(); }
 
-    // Call before the touch/USB/Home action mutates the local editor.
+    // Call before the touch/USB/Home action mutates the local editor. A local
+    // action always wins and ends the remote session.
     void localAction() { gate_.localOverride(); settle(); }
+
+    // A remote, authorized view change: give up the editor without ending the
+    // authenticated session, so navigation can continue.
+    void transition() { detachRemote(); settle(); }
 
     // Called after foreground physical input handling and transport fault
     // delivery. At most eight keystrokes per iteration.
     void tick(uint32_t now) {
-        if (!editor_.available()) localAction();
+        if (!editor_.available()) {
+            // The terminal is not on screen. Drop the editor but keep the
+            // authorized session, so navigation is not disconnected by a view
+            // change; nothing is projected while detached.
+            detachRemote();
+            gate_.poll(now); settle();
+            return;
+        }
+        if (!owns_ && gate_.state() == SessionState::Active) {
+            // Back on an eligible terminal under the same authorization: take
+            // the editor again, but only if the local draft is untouched.
+            resetShadow();
+            if (matches()) {
+                editor_.beginRemote();
+                owns_ = true;
+            }
+        }
         gate_.poll(now); settle();
         Event e{};
         for (unsigned budget=0; budget<8 && gate_.take(e, now); ++budget) {

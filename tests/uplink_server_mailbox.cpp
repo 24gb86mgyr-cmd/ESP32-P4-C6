@@ -99,6 +99,13 @@ int main(){
      row.display.op=DisplayOp::Line;row.display.length=2;
      memcpy(row.display.text,"HI",2);
      assert(!m.push(row));assert(m.snapshot().phase==ServerPhase::Closing);}
+    // Mirror egress is subordinate to keyboard traffic: the worker only drains
+    // display rows when no input is queued, so queued() must be exact.
+    {ServerMailbox m;active(m);
+     assert(m.queued()==0);
+     assert(m.push(key(1)));assert(m.queued()==1);
+     Record got{};assert(m.pop(got));assert(m.queued()==0);
+     m.cancel();assert(m.queued()==0);}
     // P4 mirror rows are bounded, drop oldest, and are invalidated on close.
     {ServerMailbox m;active(m);
      for(unsigned i=0;i<10;++i){
@@ -120,5 +127,5 @@ int main(){
      ok.display.op=DisplayOp::Line;ok.display.length=1;ok.display.text[0]='Z';
      assert(m.pushDisplay(ok));m.cancel();
      assert(!m.popDisplay(got));}
-    puts("PASS: 16 mailbox, navigation and mirror integration scenarios");
+    puts("PASS: 17 mailbox, navigation and mirror integration scenarios");
 }

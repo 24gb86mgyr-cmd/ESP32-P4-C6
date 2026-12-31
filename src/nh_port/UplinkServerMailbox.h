@@ -101,6 +101,12 @@ public:
         out_[(outHead_+outCount_)%DisplayCapacity]=r.display;++outCount_;
         return true;
     }
+    // Inbound input waiting for the foreground. The worker uses this to keep
+    // mirror egress subordinate to keyboard traffic.
+    unsigned queued() const {
+        std::lock_guard<std::mutex> g(lock_);
+        return state_.phase==ServerPhase::Active ? count_ : 0;
+    }
     // Worker-only drain; the foreground never blocks on outbound mirror rows.
     bool popDisplay(NHLink::Record &r) {
         std::lock_guard<std::mutex> g(lock_);

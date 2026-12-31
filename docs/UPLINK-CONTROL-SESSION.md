@@ -1,9 +1,10 @@
-# Control session and keyboard ownership — proposed contract
+# Control session and keyboard ownership — implemented contract
 
-Status: proposal for independent review by JANUS. Not implemented. A2 keeps the
-existing fail-closed behaviour, where a view change releases remote keyboard
-ownership and closes the transport. Nothing in this document is wired into the
-firmware, and no gate is bypassed to make navigation appear continuous.
+Status: implemented in A2. `src/nh_port/UplinkKeyboard.h` separates authenticated
+session continuity from terminal editor ownership, and `src/main.cpp` routes
+remote view changes through that path. The invariants below are the ones the
+code now enforces; `tests/uplink_keyboard.cpp` exercises each of them. Physical
+authorization, local override and every existing gate are unchanged.
 
 ## Problem
 
@@ -67,14 +68,34 @@ replaced by a new pairing with fresh physical authorization.
 - Local operation of both devices stays independent of the uplink.
 - No backend or cloud dependency is introduced.
 
-## Questions for JANUS
+## Implementation
 
-1. Should reacquisition after a permitted view change require a P4-local
-   confirmation, or is an explicit remote request accepted under the existing
-   armed-session state sufficient?
-2. Which surfaces are permitted navigation targets, and should the permitted set
-   be a property of the surface or of the navigation action?
-3. Should a control session survive a view change while an editor holds an
-   uncommitted remote draft, or must the draft be committed or discarded first?
-4. What is the correct failure mode when a text event arrives without terminal
-   ownership: session fault as proposed, or a narrower renegotiation?
+- `Keyboard::transition()` performs a remote view change: `detachRemote()` then
+  `settle()`. The session gate is untouched, so the authenticated session
+  survives while the editor is released.
+- `detachRemote()` clears only the remotely owned draft (`endRemote(clear)` with
+  `clear` true only when the shadow still matches) and resets the shadow.
+- `receiveVerified()` treats text without terminal ownership as a fault: the
+  editor is detached, `fail(true)` ends the session, and `InputResult::Ended` is
+  returned so the server revokes the transport session.
+- `heartbeatVerified()` detaches rather than ending the session, so liveness
+  traffic during navigation does not cost the session.
+- `tick()` detaches when the editor is unavailable, then reacquires
+  (`beginRemote`) only when the gate is active and the local draft is untouched.
+  `matches()` is checked first, so a local draft always blocks reacquisition.
+- `localAction()` is unchanged and still ends the session from any state,
+  detached or attached.
+
+## Questions resolved by ARGUS direction
+
+1. Reacquisition after a permitted view change needs no new P4-local
+   confirmation and no new remote request: the same authorized session
+   reacquires when an eligible terminal returns. Physical authorization is still
+   required to establish the session in the first place.
+2. Permitted navigation targets are unchanged from A2: focus, `Open`, `Home`,
+   `Terminal`, and mirror opt-in/opt-out. Navigation never carries text
+   authority.
+3. A session survives a view change with an uncommitted remote draft; that draft
+   is discarded, because only the remotely owned draft is cleared and local
+   drafts are never touched.
+4. A text event without terminal ownership is a session fault, as implemented.

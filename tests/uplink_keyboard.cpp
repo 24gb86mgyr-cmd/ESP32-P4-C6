@@ -138,5 +138,49 @@ int main() {
       f.draft="new-local";f.cursor=f.draft.size();
       k.disconnect(sid);
       assert(f.draft=="new-local" && !f.hidden && f.executed.empty()); }
-    puts("uplink_keyboard: 12 scenarios PASS");
+    // A remote view change releases the editor but keeps the authorized
+    // session, so navigation is not disconnected by leaving the terminal.
+    { Fake f;Keyboard k(f);pair(k,f);
+      uint32_t seq=0;type(k,"AB",seq);k.tick(1);
+      assert(f.draft=="AB"&&f.hidden);
+      k.transition();              // remote navigation switches view
+      f.eligible=false;            // terminal no longer on screen
+      k.tick(2);
+      assert(k.state()==SessionState::Active);
+      assert(!f.hidden&&f.ends==1&&f.draft.empty());
+      assert(f.starts==1);
+      f.eligible=true;             // back on an eligible terminal
+      k.tick(3);
+      assert(k.state()==SessionState::Active);
+      assert(f.hidden&&f.starts==2);
+      type(k,"C",seq,4);k.tick(4);
+      assert(f.draft=="C"); }
+    // Releasing twice does not release twice, and a local draft blocks re-take.
+    { Fake f;Keyboard k(f);pair(k,f);
+      k.transition();f.eligible=false;k.tick(2);
+      assert(k.state()==SessionState::Active&&f.ends==1);
+      k.transition();assert(f.ends==1);
+      f.eligible=true;f.draft="LOCAL";f.cursor=5;
+      k.tick(3);
+      assert(k.state()==SessionState::Active&&!f.hidden&&f.starts==1);
+      assert(f.draft=="LOCAL"); }
+    // A text record with no eligible terminal is a violation, not a queued key.
+    { Fake f;Keyboard k(f);pair(k,f);
+      uint32_t seq=0;type(k,"A",seq);k.tick(1);
+      f.eligible=false;k.tick(2);
+      assert(k.state()==SessionState::Active);
+      assert(feed(k,++seq,Kind::Text,'X',3)==InputResult::Ended);
+      assert(k.state()!=SessionState::Active);
+      assert(!f.hidden&&f.draft.empty()); }
+    // Local override stays absolute even while the editor is detached.
+    { Fake f;Keyboard k(f);pair(k,f);
+      uint32_t seq=0;type(k,"A",seq);k.tick(1);
+      f.eligible=false;k.tick(2);
+      assert(k.state()==SessionState::Active);
+      k.localAction();
+      assert(k.state()!=SessionState::Active);
+      assert(!f.hidden&&f.draft.empty());
+      f.eligible=true;k.tick(3);
+      assert(!f.hidden&&f.starts==1); }
+    puts("uplink_keyboard: 16 scenarios PASS");
 }
