@@ -103,18 +103,22 @@ inline bool expand(char* cmd, size_t size) {
     return n >= 0 && size_t(n) < size;
 }
 
-// Namespace-aware expansion. For evidence short aliases under NH, maps to the forms
-// actually accepted by NhCore::execute (NH EVIDENCE ...). Explicit combined
-// "NH LAB EVIDENCE ..." input is rejected before expansion.
+// Namespace-aware expansion. Normalizes case and whitespace first, rejects
+// combined NH LAB EVIDENCE forms, then expands short aliases to NhCore forms.
 inline bool expandNamespaced(char* cmd, size_t size) {
     if (!cmd || !size) return false;
+
+    char normalized[256]{};
+    if (!normalize(cmd, normalized, sizeof normalized)) return false;
+
     bool hadPrefix = false;
-    const char* body = cmd;
-    if (!strncmp(cmd, "NH ", 3) || !strncmp(cmd, "nh ", 3)) {
+    const char* body = normalized;
+    if (!strncmp(normalized, "NH ", 3)) {
         hadPrefix = true;
-        body = cmd + 3;
+        body = normalized + 3;
     }
-    // Reject combined namespace before any expansion.
+
+    // Reject combined namespace on the normalized form before expansion.
     if (hadPrefix && !strncmp(body, "LAB EVIDENCE", 12)) return false;
 
     char work[256]{};
