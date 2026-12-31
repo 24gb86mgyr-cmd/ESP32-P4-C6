@@ -1,4 +1,4 @@
-// Host regression for NhSharedDict.h — final corrections
+// Host regression for NhSharedDict.h — normalized combined-namespace rejection
 // g++ -std=c++17 -Isrc tests/parity_shared_dict_test.cpp -o /tmp/parity_dict && /tmp/parity_dict
 #include "../src/nh_port/NhSharedDict.h"
 #include <cassert>
@@ -52,15 +52,21 @@ int main() {
     expectNs("NH NET", "NH NETINFO");
     expectNs("NH H", "NH HELP");
 
-    // Evidence short aliases (overlap-safe mapping)
+    // Evidence short aliases
     expectNs("NH LEP 3", "NH EVIDENCE PAGE 3");
     expectNs("NH LES", "NH EVIDENCE STATUS");
     expectNs("NH LEF", "NH EVIDENCE SNAPSHOT");
 
-    // Combined namespace rejected before expansion
+    // Combined namespace rejected (exact)
     expectReject("NH LAB EVIDENCE PAGE 3");
     expectReject("NH LAB EVIDENCE STATUS");
     expectReject("NH LAB EVIDENCE SNAPSHOT");
+
+    // Mixed-case and repeated-whitespace variations also rejected
+    expectReject("nh lab evidence page 3");
+    expectReject("NH  LAB   EVIDENCE  PAGE  3");
+    expectReject("Nh Lab Evidence Status");
+    expectReject("  nh   lab   evidence   snapshot  ");
 
     // Unprefixed evidence remains LAB form
     expect("lep 1", "LAB EVIDENCE PAGE 1");
@@ -70,6 +76,6 @@ int main() {
     assert(NHShared::expand(buf, sizeof buf));
     assert(!strcmp(buf, "UNKNOWNCMD"));
 
-    printf("NhSharedDict final correction tests PASS\n");
+    printf("NhSharedDict normalized rejection tests PASS\n");
     return 0;
 }
