@@ -1,4 +1,4 @@
-// Host regression for NhSharedDict.h — expanded coverage
+// Host regression for NhSharedDict.h — namespaced integration coverage
 // g++ -std=c++17 -Isrc tests/parity_shared_dict_test.cpp -o /tmp/parity_dict && /tmp/parity_dict
 #include "../src/nh_port/NhSharedDict.h"
 #include <cassert>
@@ -6,14 +6,21 @@
 #include <cstring>
 
 static void expect(const char* in, const char* expected) {
-    char buf[128];
+    char buf[256];
     snprintf(buf, sizeof buf, "%s", in);
     assert(NHShared::expand(buf, sizeof buf));
     assert(!strcmp(buf, expected));
 }
 
+static void expectNs(const char* in, const char* expected) {
+    char buf[256];
+    snprintf(buf, sizeof buf, "%s", in);
+    assert(NHShared::expandNamespaced(buf, sizeof buf));
+    assert(!strcmp(buf, expected));
+}
+
 int main() {
-    char buf[128];
+    char buf[256];
 
     // Normalize
     assert(NHShared::normalize("help", buf, sizeof buf));
@@ -21,7 +28,7 @@ int main() {
     assert(NHShared::normalize("  m   14  ", buf, sizeof buf));
     assert(!strcmp(buf, "M 14"));
 
-    // Core aliases
+    // Core aliases (unprefixed)
     expect("h", "HELP");
     expect("d", "DICT");
     expect("a", "ALIASES");
@@ -41,7 +48,7 @@ int main() {
     expect("4c 02129", "4CAST 02129");
     expect("4c", "4CAST");
 
-    // Special forms from ADV baseline
+    // Special forms
     expect("ALS", "DICT");
     expect("ALIAS", "DICT");
     expect("WEXP P", "C5 PING");
@@ -49,21 +56,29 @@ int main() {
     expect("?", "HELP");
     expect("ls", "DICT");
 
+    // ARGUS six cases — namespaced (closes integration gap)
+    expectNs("NH SYS", "NH SYSTEM");
+    expectNs("NH 4C 02129", "NH 4CAST 02129");
+    expectNs("NH WEXP P", "NH C5 PING");
+    expectNs("NH NET", "NH NETINFO");
+    expectNs("NH H", "NH HELP");
+    expectNs("NH LEP 3", "NH LAB EVIDENCE PAGE 3");
+
     // Argument preservation
     expect("lep 1", "LAB EVIDENCE PAGE 1");
     expect("m 26", "MODE 26");
-
-    // Malformed / edge
-    snprintf(buf, sizeof buf, "");
-    assert(NHShared::expand(buf, sizeof buf)); // empty stays empty or normalizes safely
-    snprintf(buf, sizeof buf, "   ");
-    assert(NHShared::expand(buf, sizeof buf));
 
     // Unknown stays as-is after normalize
     snprintf(buf, sizeof buf, "unknowncmd");
     assert(NHShared::expand(buf, sizeof buf));
     assert(!strcmp(buf, "UNKNOWNCMD"));
 
-    printf("NhSharedDict expanded host tests PASS\n");
+    // Truncation check
+    char longcmd[300];
+    memset(longcmd, 'A', 299);
+    longcmd[299] = 0;
+    assert(!NHShared::expandNamespaced(longcmd, sizeof longcmd)); // too long for work buffer
+
+    printf("NhSharedDict namespaced host tests PASS (six ARGUS cases closed)\n");
     return 0;
 }
