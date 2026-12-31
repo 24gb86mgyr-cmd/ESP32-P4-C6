@@ -267,10 +267,14 @@ bool nhPortCommand(const String &verb, const String &args, String &output) {
     if(verb!="nh" && verb!="lab")return false;
     String cmd=verb;
     if(args.length()){cmd+=" ";cmd+=args;}
-    // Non-destructive alias expansion via shared dictionary before existing dispatcher.
-    char expanded[128]{};
-    snprintf(expanded, sizeof expanded, "%s", cmd.c_str());
-    if(NHShared::expand(expanded, sizeof expanded)) {
+    // Namespace-aware expansion closes the integration gap: strip NH, expand alias, re-prefix.
+    char expanded[256]{};
+    int n = snprintf(expanded, sizeof expanded, "%s", cmd.c_str());
+    if (n < 0 || size_t(n) >= sizeof expanded) {
+        output = "ERR command too long\n";
+        return true;
+    }
+    if (NHShared::expandNamespaced(expanded, sizeof expanded)) {
         cmd = expanded;
     }
     cmd.toUpperCase();
