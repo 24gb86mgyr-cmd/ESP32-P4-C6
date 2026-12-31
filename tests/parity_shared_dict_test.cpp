@@ -1,4 +1,4 @@
-// Host regression for NhSharedDict.h — evidence alias reconciliation
+// Host regression for NhSharedDict.h — final corrections
 // g++ -std=c++17 -Isrc tests/parity_shared_dict_test.cpp -o /tmp/parity_dict && /tmp/parity_dict
 #include "../src/nh_port/NhSharedDict.h"
 #include <cassert>
@@ -17,6 +17,12 @@ static void expectNs(const char* in, const char* expected) {
     snprintf(buf, sizeof buf, "%s", in);
     assert(NHShared::expandNamespaced(buf, sizeof buf));
     assert(!strcmp(buf, expected));
+}
+
+static void expectReject(const char* in) {
+    char buf[256];
+    snprintf(buf, sizeof buf, "%s", in);
+    assert(!NHShared::expandNamespaced(buf, sizeof buf));
 }
 
 int main() {
@@ -39,19 +45,24 @@ int main() {
     expect("4c 02129", "4CAST 02129");
     expect("WEXP P", "C5 PING");
 
-    // Namespaced — prior six cases
+    // Namespaced — prior cases
     expectNs("NH SYS", "NH SYSTEM");
     expectNs("NH 4C 02129", "NH 4CAST 02129");
     expectNs("NH WEXP P", "NH C5 PING");
     expectNs("NH NET", "NH NETINFO");
     expectNs("NH H", "NH HELP");
 
-    // Evidence aliases reconciled with NhCore::execute acceptances
+    // Evidence short aliases (overlap-safe mapping)
     expectNs("NH LEP 3", "NH EVIDENCE PAGE 3");
     expectNs("NH LES", "NH EVIDENCE STATUS");
     expectNs("NH LEF", "NH EVIDENCE SNAPSHOT");
 
-    // Unprefixed evidence remains LAB form (ADV compatibility)
+    // Combined namespace rejected before expansion
+    expectReject("NH LAB EVIDENCE PAGE 3");
+    expectReject("NH LAB EVIDENCE STATUS");
+    expectReject("NH LAB EVIDENCE SNAPSHOT");
+
+    // Unprefixed evidence remains LAB form
     expect("lep 1", "LAB EVIDENCE PAGE 1");
 
     // Unknown
@@ -59,6 +70,6 @@ int main() {
     assert(NHShared::expand(buf, sizeof buf));
     assert(!strcmp(buf, "UNKNOWNCMD"));
 
-    printf("NhSharedDict evidence alias tests PASS\n");
+    printf("NhSharedDict final correction tests PASS\n");
     return 0;
 }
