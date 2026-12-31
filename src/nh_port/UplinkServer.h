@@ -9,5 +9,8 @@ void nhUplinkServerCancel();
 // Foreground mirror egress. Returns false when no session is active; the
 // caller keeps its own bounded snapshot and retries when the link returns.
 bool nhUplinkServerPushDisplay(const NHLink::Display& row);
+// Drop queued mirror rows for the active session. Does not close the session
+// or discard keyboard input. A row already inside the TLS send cannot be recalled.
+void nhUplinkServerRevokeDisplay();
 bool nhUplinkServerAvailable();
 void nhUplinkServerBeforeDrain();

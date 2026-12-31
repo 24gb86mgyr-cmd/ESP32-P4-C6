@@ -87,5 +87,21 @@ int main(){
  unsigned bRows=0;
  while(b.take(out)){assert(strncmp(out.text,"A SECRET",8));++bRows;}
  assert(bRows==NHLink::MirrorRows);
+ // An empty terminal is an explicit clear of the output rows. Status stays.
+ Mirror cleared;
+ cleared.authorize(true);
+ while(cleared.take(out)){}
+ assert(cleared.setStatus("MODULE 01 TERMINAL",18));
+ assert(cleared.take(out)&&out.row==0);
+ assert(cleared.capture("HIZ> HELP\n",strlen("HIZ> HELP\n")));
+ assert(cleared.take(out)&&out.row==1&&out.length>0);
+ assert(cleared.capture("",0));
+ bool clearedRow=false;
+ while(cleared.take(out)){
+  assert(out.row!=0);
+  if(out.row==1){clearedRow=true;assert(out.length==0);}
+ }
+ assert(clearedRow&&text(cleared,0)=="MODULE 01 TERMINAL"&&text(cleared,1)=="");
+ assert(!cleared.capture("",0));
  puts("PASS mirror: bounded rows, sanitization, per-session consent and snapshot");
 }

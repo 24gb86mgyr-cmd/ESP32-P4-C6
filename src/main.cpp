@@ -652,6 +652,7 @@ static void uplinkMirrorBoundary(){
     if(active&&session==uplinkMirrorSession)return;
     uplinkMirrorSession=active?session:0;
     uplinkMirror.reset();
+    nhUplinkServerRevokeDisplay();
 }
 static void uplinkMirrorStatus(){
     char text[NHLink::MirrorText+1];
@@ -673,6 +674,7 @@ bool nhUplinkNavVerified(uint64_t session,NHLink::NavAction action){
     case NHUplink::NavEffect::MirrorOn: {
         // A fresh explicit opt-in starts from a cleared mirror and publishes a
         // full snapshot, so no stale row from an earlier session can survive.
+        nhUplinkServerRevokeDisplay();
         uplinkMirrorSession=session;
         uplinkMirror.authorize(true);
         uplinkMirrorStatus();
@@ -686,7 +688,9 @@ bool nhUplinkNavVerified(uint64_t session,NHLink::NavAction action){
         return true;
     }
     case NHUplink::NavEffect::MirrorOff:
-        uplinkMirror.authorize(false);return true;
+        uplinkMirror.authorize(false);
+        nhUplinkServerRevokeDisplay();
+        return true;
     case NHUplink::NavEffect::Open:
     case NHUplink::NavEffect::Home:
     case NHUplink::NavEffect::Terminal: {
@@ -711,7 +715,7 @@ static void uplinkMirrorTick(){
     if(uint32_t(now-at)<150)return;
     at=now;
     const char* text=out?lv_textarea_get_text(out):nullptr;
-    if(text&&*text)uplinkMirror.capture(text,strlen(text));
+    uplinkMirror.capture(text?text:"", text?strlen(text):0);
     NHLink::Display row{};
     for(unsigned i=0;i<NHLink::MirrorRows;++i){
         if(!uplinkMirror.take(row))break;
