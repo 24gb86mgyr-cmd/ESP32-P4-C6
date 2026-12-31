@@ -196,6 +196,13 @@ void runConnection(uint32_t ip){
         }
         if(count&&!mailbox.pushBatch(batch,count))return;
         if(count)lastValid=millis();
+        // Bounded mirror egress: at most four rows per read cycle, never a
+        // reason to drop input and never retried after a close.
+        for(unsigned i=0;i<4;++i){
+            Record row{};
+            if(!mailbox.popDisplay(row))break;
+            if(!tls.sendRecord(row))return;
+        }
         // Yield after each chunk, even on a continuously readable peer.
         idleDelay();
     }
@@ -279,9 +286,20 @@ void nhUplinkServerPump(){
             }else if(r.kind==RecordKind::Input){
                 uint8_t bytes[WireSize]{};
                 if(!encode(r.event,bytes,sizeof bytes)||nhUplinkReceiveVerified(s.session,bytes,sizeof bytes)!=InputResult::Accepted)revoke(s.session);
+            }else if(r.kind==RecordKind::Nav){
+                // Navigation is applied by the foreground adapter; a view
+                // change ends keyboard ownership and therefore the session.
+                if(!nhUplinkNavVerified(s.session,r.nav))revoke(s.session);
             }else revoke(s.session);
         }
     }
+}
+bool nhUplinkServerPushDisplay(const NHLink::Display& row){
+    if(!available)return false;
+    const auto s=mailbox.snapshot();
+    if(s.phase!=ServerPhase::Active||!s.session)return false;
+    Record r{};r.kind=RecordKind::Display;r.session=s.session;r.display=row;
+    return mailbox.pushDisplay(r);
 }
 bool nhUplinkServerAvailable(){return available;}
 void nhUplinkServerBeforeDrain(){
@@ -295,6 +313,7 @@ void nhUplinkServerBeforeDrain(){
 void nhUplinkServerBegin(){}
 void nhUplinkServerPump(){}
 void nhUplinkServerCancel(){}
+bool nhUplinkServerPushDisplay(const NHLink::Display&){return false;}
 bool nhUplinkServerAvailable(){return false;}
 void nhUplinkServerBeforeDrain(){}
 #endif

@@ -20,9 +20,16 @@ class ServerMailbox {
     ServerSnapshot state_{};
     NHLink::Record ring_[Capacity]{};
     unsigned head_=0, count_=0;
+    // Outbound mirror rows are advisory and bounded; the oldest is replaced
+    // when the worker cannot keep up. They never carry input authority.
+    static constexpr unsigned DisplayCapacity = 8;
+    NHLink::Display out_[DisplayCapacity]{};
+    unsigned outHead_=0, outCount_=0;
     void clearQueue() {
         for (auto &record:ring_) record=NHLink::Record{};
         head_=count_=0;
+        for (auto &row:out_) row=NHLink::Display{};
+        outHead_=outCount_=0;
     }
     void closeLocked() {
         clearQueue();
@@ -83,6 +90,26 @@ public:
         return true;
     }
     bool push(const NHLink::Record &r) { return pushBatch(&r,1); }
+    bool pushDisplay(const NHLink::Record &r) {
+        std::lock_guard<std::mutex> g(lock_);
+        if (state_.phase!=ServerPhase::Active || r.kind!=NHLink::RecordKind::Display ||
+            r.session!=state_.session || !NHLink::validRecord(r) ||
+            !NHLink::from(r.kind,NHLink::Sender::P4)) return false;
+        if (outCount_==DisplayCapacity) {
+            out_[outHead_]=NHLink::Display{};outHead_=(outHead_+1)%DisplayCapacity;--outCount_;
+        }
+        out_[(outHead_+outCount_)%DisplayCapacity]=r.display;++outCount_;
+        return true;
+    }
+    // Worker-only drain; the foreground never blocks on outbound mirror rows.
+    bool popDisplay(NHLink::Record &r) {
+        std::lock_guard<std::mutex> g(lock_);
+        if (state_.phase!=ServerPhase::Active || !outCount_) return false;
+        r=NHLink::Record{};r.kind=NHLink::RecordKind::Display;r.session=state_.session;
+        r.display=out_[outHead_];out_[outHead_]=NHLink::Display{};
+        outHead_=(outHead_+1)%DisplayCapacity;--outCount_;
+        return true;
+    }
     bool pop(NHLink::Record &r) {
         std::lock_guard<std::mutex> g(lock_);
         // Fault/END/overflow always invalidates pending records before pop.

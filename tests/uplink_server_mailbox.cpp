@@ -81,5 +81,44 @@ int main(){
     {ServerMailbox m;TestEditor e;Keyboard k(e);paired(m,k);assert(m.push(key(1)));
      drain(m,k);assert(m.push(key(2,Kind::Enter,0)));m.cancel();k.localAction();
      drain(m,k);assert(e.submitted.empty()&&!e.hidden&&e.draft.empty());}
-    puts("PASS: 11 mailbox and canonical keyboard integration scenarios");
+    // A2 navigation shares the authenticated session and consumes no input.
+    {ServerMailbox m;active(m);
+     Record nav{};nav.kind=RecordKind::Nav;nav.session=id;nav.nav=NavAction::FocusNext;
+     assert(m.push(nav));
+     Record got{};assert(m.pop(got)&&got.kind==RecordKind::Nav&&got.nav==NavAction::FocusNext);
+     assert(!m.pop(got));
+     Record stray=nav;stray.session=id+1;assert(!m.push(stray));
+     assert(m.snapshot().phase==ServerPhase::Closing);}
+    // A nav value outside the closed set never reaches the foreground.
+    {ServerMailbox m;active(m);
+     Record nav{};nav.kind=RecordKind::Nav;nav.session=id;nav.nav=static_cast<NavAction>(0);
+     assert(!m.push(nav));assert(m.snapshot().phase==ServerPhase::Closing);}
+    // ADV cannot inject a display row; only the P4 may publish one.
+    {ServerMailbox m;active(m);
+     Record row{};row.kind=RecordKind::Display;row.session=id;
+     row.display.op=DisplayOp::Line;row.display.length=2;
+     memcpy(row.display.text,"HI",2);
+     assert(!m.push(row));assert(m.snapshot().phase==ServerPhase::Closing);}
+    // P4 mirror rows are bounded, drop oldest, and are invalidated on close.
+    {ServerMailbox m;active(m);
+     for(unsigned i=0;i<10;++i){
+      Record row{};row.kind=RecordKind::Display;row.session=id;
+      row.display.op=DisplayOp::Line;row.display.row=uint8_t(i%MirrorRows);
+      row.display.length=1;row.display.text[0]=char('A'+i);
+      assert(m.pushDisplay(row));
+     }
+     unsigned seen=0;Record got{};
+     while(m.popDisplay(got)){assert(got.kind==RecordKind::Display&&got.session==id);++seen;}
+     assert(seen==8);
+     Record bad{};bad.kind=RecordKind::Display;bad.session=id;
+     bad.display.op=DisplayOp::Line;bad.display.row=MirrorRows;
+     assert(!m.pushDisplay(bad));
+     Record stale{};stale.kind=RecordKind::Display;stale.session=id+1;
+     stale.display.op=DisplayOp::Line;stale.display.length=1;stale.display.text[0]='X';
+     assert(!m.pushDisplay(stale));
+     Record ok{};ok.kind=RecordKind::Display;ok.session=id;
+     ok.display.op=DisplayOp::Line;ok.display.length=1;ok.display.text[0]='Z';
+     assert(m.pushDisplay(ok));m.cancel();
+     assert(!m.popDisplay(got));}
+    puts("PASS: 16 mailbox, navigation and mirror integration scenarios");
 }

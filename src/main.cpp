@@ -18,6 +18,8 @@ static CommandHistoryManager recall;
 #include "nh_port/UplinkEndpoint.h"
 #include "nh_port/UplinkPairing.h"
 #include "nh_port/UplinkServer.h"
+#include "nh_port/UplinkNav.h"
+#include "nh_port/UplinkMirror.h"
 static void uplinkLocalAction();
 static lv_obj_t *out,*in,*kb,*toggle,*prompt;
 static bool visible=false, selecting=false;
@@ -626,6 +628,60 @@ void nhUplinkDisconnect(uint64_t session) { uplink.disconnect(session); }
 void nhUplinkTransportFault(uint64_t session) { uplink.transportFault(session); }
 NHLink::SessionState nhUplinkState() { return uplink.state(); }
 uint64_t nhUplinkSession() { return uplink.session(); }
+// Remote navigation and bounded mirror. Both are foreground-only and reuse
+// the existing module surface, terminal and dispatcher; nothing here adds a
+// parser, widget, task or network path.
+static NHUplink::Nav uplinkNav;
+static NHUplink::Mirror uplinkMirror;
+static bool uplinkMirrorWanted=false;
+static void uplinkMirrorStatus(){
+    char text[NHLink::MirrorText+1];
+    const unsigned focus=uplinkNav.focus();
+    const unsigned count=nh_shell_card_count();
+    snprintf(text,sizeof text,"MODULE %02u %s",focus+1,
+             focus<count?nh_shell_card_id(focus):"");
+    uplinkMirror.setStatus(text,strlen(text));
+}
+bool nhUplinkNavVerified(uint64_t session,NHLink::NavAction action){
+    if(session!=nhUplinkSession()||nhUplinkState()!=NHLink::SessionState::Active)
+        return false;
+    unsigned opened=0;
+    switch(uplinkNav.apply(action,opened)) {
+    case NHUplink::NavEffect::None: return false;
+    case NHUplink::NavEffect::Focus:
+        uplinkMirrorStatus(); return true;
+    case NHUplink::NavEffect::MirrorOn:
+        uplinkMirrorWanted=true;uplinkMirror.enable(true);uplinkMirrorStatus();return true;
+    case NHUplink::NavEffect::MirrorOff:
+        uplinkMirrorWanted=false;uplinkMirror.enable(false);uplinkMirror.reset();return true;
+    case NHUplink::NavEffect::Open:
+        // Releasing remote input first preserves the existing cleanup contract
+        // and never erases a field opened by the selected module.
+        uplinkLocalAction();
+        if(opened==0) nh_shell_open_terminal(); else nhPanelOpen(opened);
+        return true;
+    case NHUplink::NavEffect::Home:
+        uplinkLocalAction();nh_shell_show_home();return true;
+    case NHUplink::NavEffect::Terminal:
+        uplinkLocalAction();nh_shell_open_terminal();return true;
+    }
+    return false;
+}
+static void uplinkMirrorTick(){
+    if(!uplinkMirrorWanted)return;
+    if(uplink.state()!=NHLink::SessionState::Active)return;
+    static uint32_t at=0;
+    const uint32_t now=millis();
+    if(uint32_t(now-at)<150)return;
+    at=now;
+    const char* text=out?lv_textarea_get_text(out):nullptr;
+    if(text&&*text)uplinkMirror.capture(text,strlen(text));
+    NHLink::Display row{};
+    for(unsigned i=0;i<NHLink::MirrorRows;++i){
+        if(!uplinkMirror.take(row))break;
+        nhUplinkServerPushDisplay(row);
+    }
+}
 static void installUplinkControl(lv_obj_t *screen) {
     // Existing title is left, HOME is x=560, KYBD x=674. The pairing
     // control is terminal-only; the original Home shell is untouched.
@@ -772,5 +828,6 @@ void loop(){if(!out){delay(100);return;}lvgl_glue_handler();
     nhUplinkServerPump();
     nhUplinkServerBeforeDrain();
     uplink.tick(millis());
+    uplinkMirrorTick();
     delay(5);
 }
