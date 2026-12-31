@@ -264,22 +264,18 @@ void nhPortTick(bool bleActive) {
     if(uint32_t(now-lastSample)>=250) {lastSample=now;core.tick(metrics());}
 }
 bool nhPortCommand(const String &verb, const String &args, String &output) {
-    if(verb!="nh" && verb!="lab")return false;
-    String cmd=verb;
-    if(args.length()){cmd+=" ";cmd+=args;}
-    char expanded[256]{};
-    int n = snprintf(expanded, sizeof expanded, "%s", cmd.c_str());
-    if (n < 0 || size_t(n) >= sizeof expanded) {
+    char expanded[256];
+    switch (NHShared::preparePortCommand(verb.c_str(), args.c_str(), expanded, sizeof expanded)) {
+    case NHShared::PortPrep::Ignore: return false;
+    case NHShared::PortPrep::TooLong:
         output = "ERR command too long\n";
         return true;
-    }
-    if (!NHShared::expandNamespaced(expanded, sizeof expanded)) {
+    case NHShared::PortPrep::BadExpand:
         output = "ERR alias expansion failed\n";
         return true;
+    case NHShared::PortPrep::Ok: break;
     }
-    cmd = expanded;
-    cmd.toUpperCase();
-    if(verb=="lab" && !cmd.startsWith("LAB EVIDENCE"))return false;
+    String cmd = expanded;
     Reply reply(text,sizeof text);
     if(cmd=="NH NETINFO") {
         output=wifiStationStatus();

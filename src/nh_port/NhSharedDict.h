@@ -131,6 +131,8 @@ inline bool expandNamespaced(char* cmd, size_t size) {
             memmove(work, "EVIDENCE STATUS", 16);
         } else if (!strcmp(work, "LAB EVIDENCE SNAPSHOT")) {
             memmove(work, "EVIDENCE SNAPSHOT", 18);
+        } else if (!strcmp(work, "LAB EVIDENCE PAGE")) {
+            memmove(work, "EVIDENCE PAGE", 14);
         } else if (!strncmp(work, "LAB EVIDENCE PAGE ", 18)) {
             const char* rest = work + 18;
             size_t restLen = strlen(rest);
@@ -145,5 +147,24 @@ inline bool expandNamespaced(char* cmd, size_t size) {
     else
         n = snprintf(cmd, size, "%s", work);
     return n >= 0 && size_t(n) < size;
+}
+
+// Host-callable prefix of nhPortCommand. Firmware calls this before
+// NhCore::execute, forecast, and the C5 bridge. Arduino String stays in NhPort.cpp.
+enum class PortPrep { Ignore, Ok, TooLong, BadExpand };
+
+inline PortPrep preparePortCommand(const char* verb, const char* args, char* out, size_t cap) {
+    if (!verb || !out || !cap) return PortPrep::Ignore;
+    if (strcmp(verb, "nh") && strcmp(verb, "lab")) return PortPrep::Ignore;
+    char joined[256];
+    int n = (args && args[0])
+        ? snprintf(joined, sizeof joined, "%s %s", verb, args)
+        : snprintf(joined, sizeof joined, "%s", verb);
+    if (n < 0 || size_t(n) >= sizeof joined) return PortPrep::TooLong;
+    if (!expandNamespaced(joined, sizeof joined)) return PortPrep::BadExpand;
+    if (!strcmp(verb, "lab") && strncmp(joined, "LAB EVIDENCE", 12)) return PortPrep::Ignore;
+    n = snprintf(out, cap, "%s", joined);
+    if (n < 0 || size_t(n) >= cap) return PortPrep::TooLong;
+    return PortPrep::Ok;
 }
 }
