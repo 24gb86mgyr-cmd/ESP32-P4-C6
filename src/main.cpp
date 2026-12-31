@@ -19,9 +19,10 @@ static CommandHistoryManager recall;
 #include "nh_port/UplinkPairing.h"
 #include "nh_port/UplinkServer.h"
 #include "nh_port/UplinkNav.h"
+#include "nh_port/UplinkForeground.h"
 #include "nh_port/UplinkMirror.h"
 static void uplinkLocalAction();
-static bool uplinkRemoteTransition=false;
+static NHUplink::RemoteTransition uplinkTransition;
 static lv_obj_t *out,*in,*kb,*toggle,*prompt;
 static bool visible=false, selecting=false;
 static int mode=1;
@@ -603,7 +604,7 @@ static void uplinkLocalAction() {
     // A remote, authorized view change keeps the control session and the
     // transport; only the editor is released. Genuine local input still wins
     // and cancels everything below.
-    if (uplinkRemoteTransition) { uplink.transition(); return; }
+    if (uplinkTransition.active) { uplink.transition(); return; }
     nhUplinkServerCancel(); uplinkArm.cancel(); uplink.localAction();
 }
 static void refreshUplinkIdleControl() {
@@ -691,12 +692,11 @@ bool nhUplinkNavVerified(uint64_t session,NHLink::NavAction action){
     case NHUplink::NavEffect::Terminal: {
         // Remote view changes release the editor but keep the authenticated
         // session, so navigation continues without tearing down the transport.
-        uplinkRemoteTransition=true;
+        const NHUplink::RemoteTransition::Scope transition(uplinkTransition);
         if(effect==NHUplink::NavEffect::Home)nh_shell_show_home();
         else if(effect==NHUplink::NavEffect::Terminal)nh_shell_open_terminal();
         else if(opened==0)nh_shell_open_terminal();
         else nhPanelOpen(opened);
-        uplinkRemoteTransition=false;
         return true;
     }
     }
@@ -786,8 +786,11 @@ void setup(){
     refreshUplinkIdleControl();
     serialPrompt();}
 void loop(){if(!out){delay(100);return;}lvgl_glue_handler();
-    // Physical and USB input win before remote events are drained.
-    if(Serial.available() || entry!=Entry::None || !nh_shell_is_terminal()) uplinkLocalAction();
+    // Physical and USB input win before remote events are drained. Being off
+    // the terminal view is not a local action: a remote view change released the
+    // editor already, and cancelling here would end the session that authorized
+    // the navigation. Local navigation still cancels through nh_layout().
+    if(NHUplink::localOverride(Serial.available()!=0,entry!=Entry::None)) uplinkLocalAction();
     refreshUplinkIdleControl();
     nhPanelTick();
     static uint32_t nhPollAt=0;

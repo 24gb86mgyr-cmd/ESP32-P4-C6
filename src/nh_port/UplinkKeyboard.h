@@ -65,6 +65,9 @@ class Keyboard {
     // authorized, but no keystroke can reach a surface that is not the
     // terminal. Only the remotely owned draft is cleared.
     void detachRemote() {
+        // Ownership boundary: queued input and the projected line belong to the
+        // window that just closed and must not survive into the next one.
+        gate_.discardInput();
         if (!owns_) return;
         const bool clear = matches();
         owns_ = false;
@@ -134,9 +137,11 @@ public:
 
     InputResult receiveVerified(uint64_t id, const uint8_t *frame, size_t size,
                                 uint32_t now) {
-        if (!editor_.available()) {
-            // No eligible terminal is on screen: a text record here is a
-            // protocol violation, not something to queue for later.
+        // Text is legal only while this adapter owns an eligible terminal.
+        // Available-but-unowned covers a view that is back on the terminal but
+        // not yet reacquired, and a local draft that blocked reacquisition.
+        if (!editor_.available() ||
+            (gate_.state() == SessionState::Active && !owns_)) {
             detachRemote();
             fail(true);
             return InputResult::Ended;

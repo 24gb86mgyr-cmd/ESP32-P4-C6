@@ -73,11 +73,20 @@ replaced by a new pairing with fresh physical authorization.
 - `Keyboard::transition()` performs a remote view change: `detachRemote()` then
   `settle()`. The session gate is untouched, so the authenticated session
   survives while the editor is released.
-- `detachRemote()` clears only the remotely owned draft (`endRemote(clear)` with
-  `clear` true only when the shadow still matches) and resets the shadow.
-- `receiveVerified()` treats text without terminal ownership as a fault: the
-  editor is detached, `fail(true)` ends the session, and `InputResult::Ended` is
-  returned so the server revokes the transport session.
+- `detachRemote()` is an ownership boundary: it calls `Gate::discardInput()`,
+  which drops queued input and the gate's projected line, then clears only the
+  remotely owned draft (`endRemote(clear)` with `clear` true only when the
+  shadow still matches) and resets the shadow. Sequence tracking is preserved by
+  `discardInput()`: the next accepted event must still be contiguous with the
+  last accepted one, so discarded input cannot be replayed or reordered into a
+  later ownership window.
+- `receiveVerified()` treats text without terminal ownership as a fault, and
+  decides that immediately rather than at the next tick: text is refused when no
+  eligible terminal is on screen, and also when a terminal is available but this
+  adapter does not own it — a view that has returned to the terminal but is not
+  yet reacquired, or a local draft that blocked reacquisition. The editor is
+  detached, `fail(true)` ends the session, and `InputResult::Ended` is returned
+  so the server revokes the transport session.
 - `heartbeatVerified()` detaches rather than ending the session, so liveness
   traffic during navigation does not cost the session.
 - `tick()` detaches when the editor is unavailable, then reacquires
@@ -85,6 +94,11 @@ replaced by a new pairing with fresh physical authorization.
   `matches()` is checked first, so a local draft always blocks reacquisition.
 - `localAction()` is unchanged and still ends the session from any state,
   detached or attached.
+- Foreground arbitration lives in `src/nh_port/UplinkForeground.h` and is used
+  by `src/main.cpp`: physical/USB input and private setup entry are local
+  overrides, while being off the terminal view is not. `RemoteTransition` scopes
+  a remote view change so the shell's layout callback routes to
+  `Keyboard::transition()` instead of cancelling the session.
 
 ## Questions resolved by ARGUS direction
 

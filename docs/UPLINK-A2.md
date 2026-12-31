@@ -67,16 +67,24 @@ that no longer exists. What changes is scope: the release is of terminal editor
 ownership only. The authenticated control session continues, the transport stays
 up, and the ADV can keep navigating without reconnecting or re-authorizing.
 
-The adapter implements this with `Keyboard::detachRemote()`: it clears only the
+The adapter implements this with `Keyboard::detachRemote()`: it discards queued
+input and the projected line for the window that just closed, clears only the
 remotely owned draft, drops the editor, and leaves the session gate untouched.
+Sequence tracking survives the boundary, so a discarded keystroke can never be
+replayed into the next window — a draft typed before a view change is dropped,
+not executed on return.
 When an eligible terminal is on screen again the adapter reacquires ownership
 itself (`beginRemote`), but only if the local draft is untouched; a local draft
 always wins. Local override stays absolute — a local action on the P4 ends the
 session regardless of editor state.
 
-Remote text is restricted to eligible terminal surfaces. A text record that
-arrives while the editor is detached is a protocol fault, not a silent drop: the
-session ends, nothing is typed, and the ADV must pair again. Sensitive
+Remote text is restricted to eligible terminal surfaces, and ownership is
+checked at delivery rather than at the next tick: a text record that arrives
+while the editor is detached — or while a terminal is on screen but not yet
+reacquired — is a protocol fault, not a silent drop. The session ends, nothing
+is typed, and the ADV must pair again. Being off the terminal view is not a
+local action, so the foreground loop does not cancel the session on that basis
+alone; physical input and sensitive setup entry still do. Sensitive
 configuration remains local-only, so it is never an eligible text surface.
 
 A view change caused locally is unchanged: it releases the editor, and because

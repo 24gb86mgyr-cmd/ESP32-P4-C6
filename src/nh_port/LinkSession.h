@@ -140,6 +140,15 @@ public:
     return InputResult::Accepted;
   }
 
+  // Drop queued input and the projected line state without ending the session.
+  // Sequence tracking is deliberately preserved: the next accepted event must
+  // still be contiguous with the last accepted one, so a discarded event can
+  // never be replayed or reordered into a later ownership window.
+  void discardInput() {
+    for (auto& event : queue_) event = Event{};
+    head_ = count_ = length_ = cursor_ = 0;
+  }
+
   // Apply immediately in the foreground owner, after physical/USB override
   // and connection-fault checks. Never persist or asynchronously requeue it.
   // If the local editor cannot apply an event exactly, call adapterFault().
