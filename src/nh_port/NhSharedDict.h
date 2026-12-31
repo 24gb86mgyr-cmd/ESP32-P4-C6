@@ -103,8 +103,8 @@ inline bool expand(char* cmd, size_t size) {
     return n >= 0 && size_t(n) < size;
 }
 
-// Namespace-aware: strips optional "NH " prefix, expands unprefixed alias, re-prefixes.
-// Eliminates the integration gap where full "NH SYS" was passed to unprefixed expand.
+// Namespace-aware expansion. For evidence aliases under NH, maps to the forms
+// actually accepted by NhCore::execute (NH EVIDENCE ... rather than NH LAB EVIDENCE ...).
 inline bool expandNamespaced(char* cmd, size_t size) {
     if (!cmd || !size) return false;
     bool hadPrefix = false;
@@ -116,6 +116,17 @@ inline bool expandNamespaced(char* cmd, size_t size) {
     char work[256]{};
     if (snprintf(work, sizeof work, "%s", body) >= (int)sizeof work) return false;
     if (!expand(work, sizeof work)) return false;
+
+    // Reconcile evidence aliases with NhCore handler.
+    if (hadPrefix) {
+        if (!strcmp(work, "LAB EVIDENCE STATUS"))
+            snprintf(work, sizeof work, "EVIDENCE STATUS");
+        else if (!strcmp(work, "LAB EVIDENCE SNAPSHOT"))
+            snprintf(work, sizeof work, "EVIDENCE SNAPSHOT");
+        else if (!strncmp(work, "LAB EVIDENCE PAGE ", 18))
+            snprintf(work, sizeof work, "EVIDENCE PAGE %s", work + 18);
+    }
+
     int n;
     if (hadPrefix)
         n = snprintf(cmd, size, "NH %s", work);
