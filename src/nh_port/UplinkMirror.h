@@ -38,16 +38,24 @@ public:
         memset(dirty_, 0, sizeof dirty_);
         enabled_ = false;
     }
-    void enable(bool on) {
-        enabled_ = on;
-        if (on) for (unsigned i = 0; i < NHLink::MirrorRows; ++i) dirty_[i] = true;
+    // Consent is explicit, per session, and never inherited: authorizing
+    // clears any previous content and marks every row for a fresh snapshot, so
+    // a new session cannot be shown the previous session's output.
+    void authorize(bool on) {
+        if (!on) { reset(); return; }
+        reset();
+        enabled_ = true;
+        for (unsigned i = 0; i < NHLink::MirrorRows; ++i) dirty_[i] = true;
     }
-    bool enabled() const { return enabled_; }
-    bool setStatus(const char *text, size_t n) { return setRow(0, text, n); }
+    bool authorized() const { return enabled_; }
+    bool setStatus(const char *text, size_t n) {
+        if (!enabled_) return false;
+        return setRow(0, text, n);
+    }
     // Feed the foreground copy of terminal output. Only the tail lines are
     // inspected, so the cost is bounded regardless of scrollback size.
     bool capture(const char *text, size_t length) {
-        if (!text || !length) return false;
+        if (!enabled_ || !text || !length) return false;
         size_t end = length;
         while (end && (text[end - 1] == '\n' || text[end - 1] == '\r')) --end;
         const char *lines[Tail]{};

@@ -92,12 +92,23 @@ A `Line` with length 0 is valid and blanks that row. Text is printable ASCII;
 anything else is replaced with `?` by the producer. Rows are top-aligned, so a
 short terminal tail occupies the first rows rather than the last.
 
+Consent is explicit and per session. `MirrorOn` authorizes mirroring for the
+current session only, starting from a cleared mirror: the P4 sends a `Clear`
+record followed by a full snapshot of all rows, so no row from an earlier
+session can survive. A fault, disconnect, cancellation or different session
+identifier drops consent, content and pending rows together. Without a fresh
+`MirrorOn` the P4 publishes nothing at all for the new session, which the host
+tests assert by driving a session A that mirrored and then a session B whose
+first opt-in has not happened.
+
 The P4 publishes at most four rows per transport read cycle from an 8-entry
 outbox. Rows are only produced for a session that is `Active` with a matching
-session identifier, only when the ADV asked for mirroring, and only for rows
-whose content changed. When the outbox is full the oldest row is dropped: a
-mirror is a best-effort view of a terminal that is still authoritative on the
-P4, so staleness is preferred over backpressure that would stall input.
+session identifier, only when the ADV asked for mirroring in that session, and
+only for rows whose content changed. When the outbox is full the oldest row is
+dropped: a mirror is a best-effort view of a terminal that is still
+authoritative on the P4, so staleness is preferred over backpressure that would
+stall input. The full snapshot sent on opt-in means a dropped row is always
+recoverable from the rows that follow.
 
 Row 0 is the focus status line (`MODULE NN <CARD>`). Rows 1 to 4 are the tail
 of the terminal buffer. The mirror is bounded at 5 rows by 38 columns; it never
@@ -105,7 +116,8 @@ grows with terminal history, and it carries no scrollback.
 
 `Display` records are rejected if they arrive from the ADV direction, carry a
 stale session, or name a row outside the bounded range. Nothing about the
-mirror is persisted; closing the session clears it.
+mirror is persisted; closing the session clears the outbox, and the next
+session must opt in again.
 
 The terminal itself remains authoritative on the P4. Mirroring is optional,
 never required for keyboard function, and adds no dependency on the ADV: with

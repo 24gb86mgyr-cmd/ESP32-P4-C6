@@ -633,7 +633,18 @@ uint64_t nhUplinkSession() { return uplink.session(); }
 // parser, widget, task or network path.
 static NHUplink::Nav uplinkNav;
 static NHUplink::Mirror uplinkMirror;
-static bool uplinkMirrorWanted=false;
+static uint64_t uplinkMirrorSession=0;
+// Consent, cached rows and dirty state belong to exactly one authenticated
+// session. Any boundary - fault, disconnect, cancellation, or a different
+// session id - drops all of it, so a new session cannot inherit authorization
+// or be shown the previous session's output.
+static void uplinkMirrorBoundary(){
+    const uint64_t session=nhUplinkSession();
+    const bool active=nhUplinkState()==NHLink::SessionState::Active;
+    if(active&&session==uplinkMirrorSession)return;
+    uplinkMirrorSession=active?session:0;
+    uplinkMirror.reset();
+}
 static void uplinkMirrorStatus(){
     char text[NHLink::MirrorText+1];
     const unsigned focus=uplinkNav.focus();
@@ -650,10 +661,23 @@ bool nhUplinkNavVerified(uint64_t session,NHLink::NavAction action){
     case NHUplink::NavEffect::None: return false;
     case NHUplink::NavEffect::Focus:
         uplinkMirrorStatus(); return true;
-    case NHUplink::NavEffect::MirrorOn:
-        uplinkMirrorWanted=true;uplinkMirror.enable(true);uplinkMirrorStatus();return true;
+    case NHUplink::NavEffect::MirrorOn: {
+        // A fresh explicit opt-in starts from a cleared mirror and publishes a
+        // full snapshot, so no stale row from an earlier session can survive.
+        uplinkMirrorSession=session;
+        uplinkMirror.authorize(true);
+        uplinkMirrorStatus();
+        NHLink::Display clear{};
+        clear.op=NHLink::DisplayOp::Clear;
+        nhUplinkServerPushDisplay(clear);
+        const char* text=out?lv_textarea_get_text(out):nullptr;
+        if(text&&*text)uplinkMirror.capture(text,strlen(text));
+        NHLink::Display row{};
+        while(uplinkMirror.take(row))nhUplinkServerPushDisplay(row);
+        return true;
+    }
     case NHUplink::NavEffect::MirrorOff:
-        uplinkMirrorWanted=false;uplinkMirror.enable(false);uplinkMirror.reset();return true;
+        uplinkMirror.authorize(false);return true;
     case NHUplink::NavEffect::Open:
         // Releasing remote input first preserves the existing cleanup contract
         // and never erases a field opened by the selected module.
@@ -668,8 +692,9 @@ bool nhUplinkNavVerified(uint64_t session,NHLink::NavAction action){
     return false;
 }
 static void uplinkMirrorTick(){
-    if(!uplinkMirrorWanted)return;
-    if(uplink.state()!=NHLink::SessionState::Active)return;
+    uplinkMirrorBoundary();
+    if(!uplinkMirror.authorized())return;
+    if(nhUplinkState()!=NHLink::SessionState::Active)return;
     static uint32_t at=0;
     const uint32_t now=millis();
     if(uint32_t(now-at)<150)return;

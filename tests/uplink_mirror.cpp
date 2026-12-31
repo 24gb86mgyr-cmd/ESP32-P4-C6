@@ -10,15 +10,21 @@ static std::string text(const Mirror& m,unsigned row){
 }
 int main(){
  Mirror m;Display out{};
- // Nothing is published until the ADV asks for the optional stream.
- assert(!m.enabled());
- m.capture("HIZ> HELP\n",strlen("HIZ> HELP\n"));
- assert(!m.take(out));
- m.enable(true);
- // Enabling publishes the current bounded snapshot, then only changes.
+ // Nothing is produced at all until the ADV explicitly opts in: no rows are
+ // captured, no status is stored and nothing is publishable.
+ assert(!m.authorized());
+ assert(!m.capture("HIZ> HELP\n",strlen("HIZ> HELP\n")));
+ assert(!m.setStatus("MODULE 02 BLE",13));
+ assert(!m.take(out)&&text(m,1)=="");
+ m.authorize(true);
+ // Authorizing publishes a full snapshot of cleared rows, then only changes.
  unsigned published=0;
  while(m.take(out))++published;
  assert(published==NHLink::MirrorRows);
+ assert(text(m,1)=="");
+ assert(m.capture("HIZ> HELP\n",strlen("HIZ> HELP\n")));
+ assert(m.take(out)&&out.row==1&&!strcmp(out.text,"HIZ> HELP"));
+ assert(!m.take(out));
  assert(text(m,1)=="HIZ> HELP");
  assert(text(m,2)==""&&text(m,4)=="");
  // Row 0 is the module status line, kept short and separate from output.
@@ -52,7 +58,7 @@ int main(){
  assert(text(m,2)==""&&text(m,4)=="");
  // Every published row must satisfy the shared wire contract.
  Mirror wire;
- wire.enable(true);
+ wire.authorize(true);
  wire.capture("ok\n",3);
  wire.setStatus("MODULE 01 TERMINAL",18);
  uint8_t bytes[NHLink::RecordSize]{};
@@ -60,8 +66,26 @@ int main(){
   NHLink::Record r{};r.kind=NHLink::RecordKind::Display;r.session=5;r.display=out;
   assert(NHLink::encodeRecord(r,bytes,sizeof bytes));
  }
- // Reset drops the session stream and requires a fresh enable.
+ // A session boundary drops consent, content and pending rows together.
  m.reset();
- assert(!m.enabled()&&text(m,0)==""&&text(m,4)=="");
+ assert(!m.authorized()&&text(m,0)==""&&text(m,4)=="");
  assert(!m.take(out));
+ assert(!m.capture("late\n",5));
+ // Session A had output; session B must produce nothing before its own opt-in.
+ Mirror b;
+ b.authorize(true);
+ assert(b.capture("A SECRET\n",9));
+ unsigned aRows=0;
+ while(b.take(out))++aRows;
+ assert(aRows>0);
+ b.reset();                       // A ends, B begins
+ assert(!b.authorized());
+ assert(!b.take(out));
+ assert(!b.capture("B OUTPUT\n",9));
+ assert(!b.take(out));
+ b.authorize(true);               // B's explicit opt-in
+ unsigned bRows=0;
+ while(b.take(out)){assert(strncmp(out.text,"A SECRET",8));++bRows;}
+ assert(bRows==NHLink::MirrorRows);
+ puts("PASS mirror: bounded rows, sanitization, per-session consent and snapshot");
 }
