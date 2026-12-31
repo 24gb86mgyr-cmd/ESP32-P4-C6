@@ -10,8 +10,6 @@
 namespace NHShared {
 struct Command { const char* name; const char* alias; const char* detail; };
 
-// Portable core covering reported differential discrepancies and high-priority commands.
-// Full dictionary remains on ADV; this is the shared subset for both interpreters.
 static constexpr Command coreDictionary[] = {
     {"HELP", "H", "Plain-English basics and scoped help"},
     {"DICT", "D", "Search the command dictionary"},
@@ -59,10 +57,8 @@ inline bool takesArgs(const char* name) {
            !strcmp(name, "MODE") || !strcmp(name, "4CAST");
 }
 
-// Expand short aliases to canonical form matching ADV baseline for reported cases.
-// Returns false on overflow.
 inline bool expand(char* cmd, size_t size) {
-    char normalized[128]{};
+    char normalized[256]{};
     if (!normalize(cmd, normalized, sizeof normalized)) return false;
     const char* name = normalized;
     const char* tail = "";
@@ -104,6 +100,27 @@ inline bool expand(char* cmd, size_t size) {
         }
     }
     int n = snprintf(cmd, size, "%s%s", name, tail);
+    return n >= 0 && size_t(n) < size;
+}
+
+// Namespace-aware: strips optional "NH " prefix, expands unprefixed alias, re-prefixes.
+// Eliminates the integration gap where full "NH SYS" was passed to unprefixed expand.
+inline bool expandNamespaced(char* cmd, size_t size) {
+    if (!cmd || !size) return false;
+    bool hadPrefix = false;
+    const char* body = cmd;
+    if (!strncmp(cmd, "NH ", 3) || !strncmp(cmd, "nh ", 3)) {
+        hadPrefix = true;
+        body = cmd + 3;
+    }
+    char work[256]{};
+    if (snprintf(work, sizeof work, "%s", body) >= (int)sizeof work) return false;
+    if (!expand(work, sizeof work)) return false;
+    int n;
+    if (hadPrefix)
+        n = snprintf(cmd, size, "NH %s", work);
+    else
+        n = snprintf(cmd, size, "%s", work);
     return n >= 0 && size_t(n) < size;
 }
 }
