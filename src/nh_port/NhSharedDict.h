@@ -1,6 +1,7 @@
 // Shared Night Heron command normalization and dictionary helpers.
 // Extracted for dual use on ADV (S3) and P4 without replacing either interpreter.
 // Source of truth remains firmware/R03.0/src/CommandDictionary.h on ADV.
+// Coordinate with GH-CP to avoid competing implementations.
 #pragma once
 #include <cstring>
 #include <cstdio>
@@ -9,11 +10,12 @@
 namespace NHShared {
 struct Command { const char* name; const char* alias; const char* detail; };
 
-// Minimal subset of high-priority shared commands for parity checks.
-// Full dictionary remains on ADV; this is the portable core for P4 reuse.
+// Portable core covering reported differential discrepancies and high-priority commands.
+// Full dictionary remains on ADV; this is the shared subset for both interpreters.
 static constexpr Command coreDictionary[] = {
     {"HELP", "H", "Plain-English basics and scoped help"},
     {"DICT", "D", "Search the command dictionary"},
+    {"ALIASES", "A", "Shortcuts first, then built-in short forms"},
     {"SYSTEM", "SYS", "Chip, flash and partition details"},
     {"MEMORY", "MEM", "Free heap and headroom"},
     {"UPTIME", "UP", "Seconds since boot"},
@@ -26,6 +28,8 @@ static constexpr Command coreDictionary[] = {
     {"LAB EVIDENCE STATUS", "LES", "Live journal count and drops"},
     {"LAB EVIDENCE SNAPSHOT", "LEF", "Freeze journal for readout"},
     {"LAB EVIDENCE PAGE", "LEP", "Read one frozen page (1-8)"},
+    {"MODE", "M", "Compatibility modes and numbers"},
+    {"4CAST", "4C", "Weather from NEXUS; bare or five-digit ZIP"},
 };
 
 inline bool normalize(const char* raw, char* out, size_t cap) {
@@ -55,7 +59,8 @@ inline bool takesArgs(const char* name) {
            !strcmp(name, "MODE") || !strcmp(name, "4CAST");
 }
 
-// Expand short aliases to canonical form. Returns false on overflow.
+// Expand short aliases to canonical form matching ADV baseline for reported cases.
+// Returns false on overflow.
 inline bool expand(char* cmd, size_t size) {
     char normalized[128]{};
     if (!normalize(cmd, normalized, sizeof normalized)) return false;
@@ -63,9 +68,28 @@ inline bool expand(char* cmd, size_t size) {
     const char* tail = "";
     if (!strcmp(normalized, "?")) name = "HELP";
     else if (!strcmp(normalized, "ALIAS") || !strcmp(normalized, "ALS")) name = "DICT";
+    else if (!strncmp(normalized, "ALIAS ", 6) &&
+             strncmp(normalized, "ALIAS LIST", 10) &&
+             strncmp(normalized, "ALIAS SET", 9) &&
+             strncmp(normalized, "ALIAS DEL", 9)) {
+        name = "DICT"; tail = normalized + 5;
+    }
     else if (!strcmp(normalized, "LS")) name = "DICT";
     else if (!strcmp(normalized, "MAN") || !strncmp(normalized, "MAN ", 4)) {
         name = "DICT"; tail = normalized + 3;
+    }
+    else if (!strcmp(normalized, "WEXP")) name = "C5 INFO";
+    else if (!strncmp(normalized, "WEXP ", 5)) {
+        const char* sub = normalized + 5;
+        if (!strcmp(sub, "C") || !strcmp(sub, "CONNECT")) name = "CONNECT";
+        else if (!strcmp(sub, "I") || !strcmp(sub, "INFO")) name = "C5 REMOTE INFO";
+        else if (!strcmp(sub, "S")) name = "C5 STATUS";
+        else if (!strcmp(sub, "V")) name = "C5 VERSION";
+        else if (!strcmp(sub, "P")) name = "C5 PING";
+        else if (!strcmp(sub, "D") || !strcmp(sub, "DICT") || !strcmp(sub, "HELP")) {
+            name = "DICT"; tail = " C5";
+        }
+        else { name = "C5"; tail = normalized + 4; }
     }
     else {
         for (const auto& c : coreDictionary) {
