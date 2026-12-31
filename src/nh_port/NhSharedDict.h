@@ -103,8 +103,9 @@ inline bool expand(char* cmd, size_t size) {
     return n >= 0 && size_t(n) < size;
 }
 
-// Namespace-aware expansion. For evidence aliases under NH, maps to the forms
-// actually accepted by NhCore::execute (NH EVIDENCE ... rather than NH LAB EVIDENCE ...).
+// Namespace-aware expansion. For evidence short aliases under NH, maps to the forms
+// actually accepted by NhCore::execute (NH EVIDENCE ...). Explicit combined
+// "NH LAB EVIDENCE ..." input is rejected before expansion.
 inline bool expandNamespaced(char* cmd, size_t size) {
     if (!cmd || !size) return false;
     bool hadPrefix = false;
@@ -113,18 +114,25 @@ inline bool expandNamespaced(char* cmd, size_t size) {
         hadPrefix = true;
         body = cmd + 3;
     }
+    // Reject combined namespace before any expansion.
+    if (hadPrefix && !strncmp(body, "LAB EVIDENCE", 12)) return false;
+
     char work[256]{};
     if (snprintf(work, sizeof work, "%s", body) >= (int)sizeof work) return false;
     if (!expand(work, sizeof work)) return false;
 
-    // Reconcile evidence aliases with NhCore handler.
+    // Reconcile evidence short aliases with NhCore handler using overlap-safe copy.
     if (hadPrefix) {
-        if (!strcmp(work, "LAB EVIDENCE STATUS"))
-            snprintf(work, sizeof work, "EVIDENCE STATUS");
-        else if (!strcmp(work, "LAB EVIDENCE SNAPSHOT"))
-            snprintf(work, sizeof work, "EVIDENCE SNAPSHOT");
-        else if (!strncmp(work, "LAB EVIDENCE PAGE ", 18))
-            snprintf(work, sizeof work, "EVIDENCE PAGE %s", work + 18);
+        if (!strcmp(work, "LAB EVIDENCE STATUS")) {
+            memmove(work, "EVIDENCE STATUS", 16);
+        } else if (!strcmp(work, "LAB EVIDENCE SNAPSHOT")) {
+            memmove(work, "EVIDENCE SNAPSHOT", 18);
+        } else if (!strncmp(work, "LAB EVIDENCE PAGE ", 18)) {
+            const char* rest = work + 18;
+            size_t restLen = strlen(rest);
+            memmove(work, "EVIDENCE PAGE ", 14);
+            memmove(work + 14, rest, restLen + 1);
+        }
     }
 
     int n;
