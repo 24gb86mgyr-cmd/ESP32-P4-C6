@@ -17,7 +17,13 @@ static CommandHistoryManager recall;
 #include "nh_port/UplinkKeyboard.h"
 #include "nh_port/UplinkEndpoint.h"
 #include "nh_port/UplinkPairing.h"
+#include "nh_port/UplinkServer.h"
+#include "nh_port/UplinkNav.h"
+#include "nh_port/UplinkForeground.h"
+#include "nh_port/UplinkMirror.h"
+#include "nh_port/NhSharedDict.h"
 static void uplinkLocalAction();
+static NHUplink::RemoteTransition uplinkTransition;
 static lv_obj_t *out,*in,*kb,*toggle,*prompt;
 static bool visible=false, selecting=false;
 static int mode=1;
@@ -447,6 +453,18 @@ static void execute(String cmd,bool fromUSB=false){
  recall.add(history.c_str());
  append(String(modes[mode-1])+"> "+history+"\n",!fromUSB);
  String modeOutput;
+ // Reuse the existing foreground selector for namespaced mode commands.
+ // Only a complete, successful expansion may change the dispatch verb.
+ if(!selecting && verb=="nh") {
+     char canonical[256];
+     if(NHShared::preparePortCommand(verb.c_str(),args.c_str(),canonical,sizeof canonical)
+             == NHShared::PortPrep::Ok) {
+         if(const char* modeArgs=NHShared::canonicalModeArgs(canonical)) {
+             verb="mode";
+             args=modeArgs;
+         }
+     }
+ }
  String lower=verb+(args.length()?String(" ")+args:String(""));
  if(!selecting && nexusDispatch(verb,args)){}
  else if(!selecting && nhPortCommand(verb,args,modeOutput)){append(modeOutput);if(verb=="nh"&&args.equalsIgnoreCase("netinfo"))append(nhNexusLinkStatus());}
@@ -595,10 +613,16 @@ public:
 static P4UplinkEditor uplinkEditor;
 static NHUplink::Keyboard uplink(uplinkEditor);
 static bool uplinkBusy() { return uplink.state()!=NHLink::SessionState::Idle; }
-static void uplinkLocalAction() { uplinkArm.cancel(); uplink.localAction(); }
+static void uplinkLocalAction() {
+    // A remote, authorized view change keeps the control session and the
+    // transport; only the editor is released. Genuine local input still wins
+    // and cancels everything below.
+    if (uplinkTransition.active) { uplink.transition(); return; }
+    nhUplinkServerCancel(); uplinkArm.cancel(); uplink.localAction();
+}
 static void refreshUplinkIdleControl() {
     if (!uplinkButton) return;
-    if (!uplinkEditor.available()) {
+    if (!nhUplinkServerAvailable() || !uplinkEditor.available()) {
         uplinkArm.cancel();
         lv_obj_add_flag(uplinkButton,LV_OBJ_FLAG_HIDDEN);
     } else if (uplink.state()==NHLink::SessionState::Idle) {
@@ -606,7 +630,7 @@ static void refreshUplinkIdleControl() {
     }
 }
 bool nhUplinkPairingArmed() {
-    return uplinkButton && uplinkEditor.available() &&
+    return nhUplinkServerAvailable() && uplinkButton && uplinkEditor.available() &&
            uplink.state()==NHLink::SessionState::Idle && uplinkArm.armed(millis());
 }
 bool nhUplinkOfferVerified(uint64_t session,uint32_t comparison) {
@@ -625,6 +649,92 @@ void nhUplinkDisconnect(uint64_t session) { uplink.disconnect(session); }
 void nhUplinkTransportFault(uint64_t session) { uplink.transportFault(session); }
 NHLink::SessionState nhUplinkState() { return uplink.state(); }
 uint64_t nhUplinkSession() { return uplink.session(); }
+// Remote navigation and bounded mirror. Both are foreground-only and reuse
+// the existing module surface, terminal and dispatcher; nothing here adds a
+// parser, widget, task or network path.
+static NHUplink::Nav uplinkNav;
+static NHUplink::Mirror uplinkMirror;
+static uint64_t uplinkMirrorSession=0;
+// Consent, cached rows and dirty state belong to exactly one authenticated
+// session. Any boundary - fault, disconnect, cancellation, or a different
+// session id - drops all of it, so a new session cannot inherit authorization
+// or be shown the previous session's output.
+static void uplinkMirrorBoundary(){
+    const uint64_t session=nhUplinkSession();
+    const bool active=nhUplinkState()==NHLink::SessionState::Active;
+    if(active&&session==uplinkMirrorSession)return;
+    uplinkMirrorSession=active?session:0;
+    uplinkMirror.reset();
+    nhUplinkServerRevokeDisplay();
+}
+static void uplinkMirrorStatus(){
+    char text[NHLink::MirrorText+1];
+    const unsigned focus=uplinkNav.focus();
+    const unsigned count=nh_shell_card_count();
+    snprintf(text,sizeof text,"MODULE %02u %s",focus+1,
+             focus<count?nh_shell_card_id(focus):"");
+    uplinkMirror.setStatus(text,strlen(text));
+}
+bool nhUplinkNavVerified(uint64_t session,NHLink::NavAction action){
+    if(session!=nhUplinkSession()||nhUplinkState()!=NHLink::SessionState::Active)
+        return false;
+    unsigned opened=0;
+    const NHUplink::NavEffect effect=uplinkNav.apply(action,opened);
+    switch(effect) {
+    case NHUplink::NavEffect::None: return false;
+    case NHUplink::NavEffect::Focus:
+        uplinkMirrorStatus(); return true;
+    case NHUplink::NavEffect::MirrorOn: {
+        // A fresh explicit opt-in starts from a cleared mirror and publishes a
+        // full snapshot, so no stale row from an earlier session can survive.
+        nhUplinkServerRevokeDisplay();
+        uplinkMirrorSession=session;
+        uplinkMirror.authorize(true);
+        uplinkMirrorStatus();
+        NHLink::Display clear{};
+        clear.op=NHLink::DisplayOp::Clear;
+        nhUplinkServerPushDisplay(clear);
+        const char* text=out?lv_textarea_get_text(out):nullptr;
+        uplinkMirror.capture(text?text:"", text?strlen(text):0);
+        NHLink::Display row{};
+        while(uplinkMirror.take(row))nhUplinkServerPushDisplay(row);
+        return true;
+    }
+    case NHUplink::NavEffect::MirrorOff:
+        uplinkMirror.authorize(false);
+        nhUplinkServerRevokeDisplay();
+        return true;
+    case NHUplink::NavEffect::Open:
+    case NHUplink::NavEffect::Home:
+    case NHUplink::NavEffect::Terminal: {
+        // Remote view changes release the editor but keep the authenticated
+        // session, so navigation continues without tearing down the transport.
+        const NHUplink::RemoteTransition::Scope transition(uplinkTransition);
+        if(effect==NHUplink::NavEffect::Home)nh_shell_show_home();
+        else if(effect==NHUplink::NavEffect::Terminal)nh_shell_open_terminal();
+        else if(opened==0)nh_shell_open_terminal();
+        else nhPanelOpen(opened);
+        return true;
+    }
+    }
+    return false;
+}
+static void uplinkMirrorTick(){
+    uplinkMirrorBoundary();
+    if(!uplinkMirror.authorized())return;
+    if(nhUplinkState()!=NHLink::SessionState::Active)return;
+    static uint32_t at=0;
+    const uint32_t now=millis();
+    if(uint32_t(now-at)<150)return;
+    at=now;
+    const char* text=out?lv_textarea_get_text(out):nullptr;
+    uplinkMirror.capture(text?text:"", text?strlen(text):0);
+    NHLink::Display row{};
+    for(unsigned i=0;i<NHLink::MirrorRows;++i){
+        if(!uplinkMirror.take(row))break;
+        nhUplinkServerPushDisplay(row);
+    }
+}
 static void installUplinkControl(lv_obj_t *screen) {
     // Existing title is left, HOME is x=560, KYBD x=674. The pairing
     // control is terminal-only; the original Home shell is untouched.
@@ -647,7 +757,7 @@ static void installUplinkControl(lv_obj_t *screen) {
         uplinkPressedOffer=0;
         uplinkPressedIdle=false;
         if (idlePressed && uplink.state()==NHLink::SessionState::Idle && uplinkEditor.available()) {
-            if (uplinkArm.armed(millis())) uplinkArm.cancel();
+            if (uplinkArm.armed(millis())) { nhUplinkServerCancel(); uplinkArm.cancel(); }
             else uplinkArm.armLocal(millis());
             refreshUplinkIdleControl();
             return;
@@ -676,6 +786,7 @@ static void keyevent(lv_event_t *e){
 static void key(int id,int x,int y,int w,int h,const char *name){auto b=lv_btn_create(kb);style(b);lv_obj_set_style_bg_color(b,lv_color_hex(0x103322),0);lv_obj_set_style_border_width(b,1,0);lv_obj_set_style_bg_color(b,lv_color_hex(0x286344),LV_STATE_PRESSED);lv_obj_set_pos(b,x,y);lv_obj_set_size(b,w,h);auto l=lv_label_create(b);lv_label_set_text(l,name);lv_obj_center(l);if(id<40)keyLabels[id]=l;lv_obj_add_event_cb(b,keyevent,LV_EVENT_CLICKED,(void*)(intptr_t)id);}
 static void keyboard(lv_obj_t *s){kb=lv_obj_create(s);style(kb);lv_obj_set_style_pad_all(kb,0,0);lv_obj_set_style_border_width(kb,0,0);lv_obj_clear_flag(kb,LV_OBJ_FLAG_SCROLLABLE);lv_obj_set_pos(kb,5,282);lv_obj_set_size(kb,790,195);for(int i=0;i<40;i++){int row=i/10,col=i%10;char t[2]={normal[i],0};key(i,col*(row==3?63:79),row*39,row==3?60:76,36,i==9?"DEL":t);}key(40,0,156,88,36,"SHIFT");key(41,91,156,72,36,"SYM");key(42,166,156,72,36,"TAB");key(43,241,156,236,36,"SPACE");key(44,480,156,72,36,"<");key(45,555,156,72,36,">");key(46,633,117,154,75,"ENTER");}
 void setup(){
+    nhUplinkServerBegin();
     for(auto &a:aliases) aliasManager.add(a[0],a[1]);
     Serial.begin(115200);
     wifiLoadProfile();
@@ -692,8 +803,11 @@ void setup(){
     refreshUplinkIdleControl();
     serialPrompt();}
 void loop(){if(!out){delay(100);return;}lvgl_glue_handler();
-    // Physical and USB input win before remote events are drained.
-    if(Serial.available() || entry!=Entry::None || !nh_shell_is_terminal()) uplinkLocalAction();
+    // Physical and USB input win before remote events are drained. Being off
+    // the terminal view is not a local action: a remote view change released the
+    // editor already, and cancelling here would end the session that authorized
+    // the navigation. Local navigation still cancels through nh_layout().
+    if(NHUplink::localOverride(Serial.available()!=0,entry!=Entry::None)) uplinkLocalAction();
     refreshUplinkIdleControl();
     nhPanelTick();
     static uint32_t nhPollAt=0;
@@ -703,6 +817,7 @@ void loop(){if(!out){delay(100);return;}lvgl_glue_handler();
         for(int n=0;n<128 && Serial.available();++n) {
             if(Serial.read()==3 && entry!=Entry::None) finishEntry("[Wi-Fi] Setup canceled.\n");
         }
+        nhUplinkServerPump();
         return;
     }
     if(nexusBootPending&&millis()>=1500){
@@ -766,7 +881,9 @@ void loop(){if(!out){delay(100);return;}lvgl_glue_handler();
             }else serialOverflow=true;
         }
     }
-    // Future authenticated worker faults must be delivered here BEFORE tick.
+    nhUplinkServerPump();
+    nhUplinkServerBeforeDrain();
     uplink.tick(millis());
+    uplinkMirrorTick();
     delay(5);
 }

@@ -3,6 +3,7 @@
 // P4-specific implementation of the portable PHOSPHOR evidence/diagnostic contract.
 #include "EdgeEvidence.h"
 #include "C5Frame.h"
+#include "NhSharedDict.h"
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -125,12 +126,30 @@ public:
         if (!strcmp(cmd,"NH HELP")) {
             out.add("NIGHT HERON / P4\nNH CAPS | NH SYSTEM | NH MEMORY | NH UPTIME\n"
                     "NH HEALTH | NH POWER | NH SELFTEST | NH CHRONOS | NH NETINFO\n"
+                    "NH DICT [query] | NH ALIASES | NH MODE [number/name]\n"
                     "LAB EVIDENCE STATUS | SNAPSHOT | PAGE 1-8 | EXPORT\n"
                     "NH C5 TARGET <private IPv4> | NH C5 LINK | PING | STATUS\n"
                     "NH C5 RESULT | CANCEL | NH MESH CAPS | STATUS\n"
                     "NH 4CAST HOST <private IPv4> | <ZIP> [C/F] | STATUS | CANCEL\n"
                     "NH MESH ZB DEVICES | NEIGHBORS | REPORTS\n"
                     "NH MESH TH NEIGHBORS | ROUTERS | ADDRS | BR\n");
+        } else if (!strcmp(cmd,"NH ALIASES") || !strcmp(cmd,"NH DICT") ||
+                   !strncmp(cmd,"NH DICT ",8)) {
+            const bool aliases = !strcmp(cmd,"NH ALIASES");
+            const char* query = !strncmp(cmd,"NH DICT ",8) ? cmd+8 : "";
+            out.add("NH shared command dictionary (not a hardware availability guarantee)\n");
+            bool found = false;
+            for (const auto& c : NHShared::coreDictionary) {
+                const char* name = !strncmp(c.name,"LAB EVIDENCE ",13) ? c.name+4 : c.name;
+                if (*query && !strstr(name,query) && strcmp(c.alias,query)) continue;
+                found = true;
+                if (aliases) out.add("NH %s = NH %s\n",c.alias,name);
+                else out.add("NH %s (%s) | %s\n",name,c.alias,c.detail);
+            }
+            if (!found) out.add("No matching shared command; use NH HELP or NH CAPS.\n");
+            else if (!*query) out.add("Use NH CAPS for capabilities; alias for local shell aliases.\n");
+        } else if (!strcmp(cmd,"NH EVIDENCE PAGE") || !strcmp(cmd,"LAB EVIDENCE PAGE")) {
+            out.add("ERR usage: NH EVIDENCE PAGE 1-8 (NH LEP 1-8); take a snapshot first.\n");
         } else if (!strcmp(cmd,"NH CAPS")||!strcmp(cmd,"NH MODULES")) {
             for (const auto &c:capabilities)
                 out.add("%s | %s | %s\n",c.id,c.route,c.detail);

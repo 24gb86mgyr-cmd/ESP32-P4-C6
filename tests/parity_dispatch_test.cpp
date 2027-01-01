@@ -104,12 +104,21 @@ int main() {
     { Reply out(text, sizeof text); assert(!core.execute("NH NETINFO", m, out)); }
     expectCmd("nh", "m 14", "NH MODE 14");
     { Reply out(text, sizeof text); assert(!core.execute("NH MODE 14", m, out)); }
+    assert(prep("nh", "m 14", buf, sizeof buf) == NHShared::PortPrep::Ok);
+    assert(!strcmp(NHShared::canonicalModeArgs(buf), "14"));
+    expectCmd("nh", "mode", "NH MODE");
+    assert(!strcmp(NHShared::canonicalModeArgs("NH MODE"), ""));
+    assert(!NHShared::canonicalModeArgs("NH MODEM 14"));
+    assert(!NHShared::canonicalModeArgs("MODE 14"));
+    assert(!NHShared::canonicalModeArgs(nullptr));
     expectCmd("nh", "a", "NH ALIASES");
-    { Reply out(text, sizeof text); assert(!core.execute("NH ALIASES", m, out)); }
+    expectExec(core, m, "nh", "a", "NH ALIASES", "NH LEP = NH EVIDENCE PAGE");
     expectCmd("nh", "d", "NH DICT");
-    { Reply out(text, sizeof text); assert(!core.execute("NH DICT", m, out)); }
+    expectExec(core, m, "nh", "d", "NH DICT", "NH MODE (M)");
+    expectExec(core, m, "nh", "d LEP", "NH DICT LEP", "NH EVIDENCE PAGE (LEP)");
+    expectExec(core, m, "nh", "dict UNKNOWN", "NH DICT UNKNOWN", "No matching");
     expectCmd("nh", "lep", "NH EVIDENCE PAGE");
-    { Reply out(text, sizeof text); assert(!core.execute("NH EVIDENCE PAGE", m, out)); }
+    expectExec(core, m, "nh", "lep", "NH EVIDENCE PAGE", "ERR usage: NH EVIDENCE PAGE 1-8");
 
     printf("parity dispatch production-path tests PASS\n");
     return 0;
