@@ -201,7 +201,10 @@ void runConnection(uint32_t ip){
         // drop input, and never retried after a close.
         for(unsigned i=0;i<4&&!mailbox.queued();++i){
             Record row{};
-            if(!mailbox.popDisplay(row))break;
+            if(!mailbox.claimForSend(row)){
+                if(!mailbox.hasDisplay())break;
+                continue;
+            }
             if(!tls.sendRecord(row))return;
         }
         // Yield after each chunk, even on a continuously readable peer.
@@ -303,6 +306,7 @@ bool nhUplinkServerPushDisplay(const NHLink::Display& row){
     Record r{};r.kind=RecordKind::Display;r.session=s.session;r.display=row;
     return mailbox.pushDisplay(r);
 }
+void nhUplinkServerRevokeDisplay(){if(available)mailbox.revokeDisplay();}
 bool nhUplinkServerAvailable(){return available;}
 void nhUplinkServerBeforeDrain(){
     if(!available)return;
@@ -316,6 +320,7 @@ void nhUplinkServerBegin(){}
 void nhUplinkServerPump(){}
 void nhUplinkServerCancel(){}
 bool nhUplinkServerPushDisplay(const NHLink::Display&){return false;}
+void nhUplinkServerRevokeDisplay(){}
 bool nhUplinkServerAvailable(){return false;}
 void nhUplinkServerBeforeDrain(){}
 #endif

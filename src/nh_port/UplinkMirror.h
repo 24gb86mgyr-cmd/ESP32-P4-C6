@@ -55,7 +55,8 @@ public:
     // Feed the foreground copy of terminal output. Only the tail lines are
     // inspected, so the cost is bounded regardless of scrollback size.
     bool capture(const char *text, size_t length) {
-        if (!enabled_ || !text || !length) return false;
+        if (!enabled_) return false;
+        if (!text) { text = ""; length = 0; }
         size_t end = length;
         while (end && (text[end - 1] == '\n' || text[end - 1] == '\r')) --end;
         const char *lines[Tail]{};
