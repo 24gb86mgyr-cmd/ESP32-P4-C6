@@ -1,5 +1,6 @@
 #pragma once
 #include "LinkSession.h"
+#include "LinkWire.h"
 
 // Foreground-only boundary for a future independently authenticated,
 // encrypted Wi-Fi transport. No network listener or worker is installed by

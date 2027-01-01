@@ -85,6 +85,27 @@ int main() {
         assert(m.claimForSend(got) && got.display.text[0] == 'B');
         assert(!m.hasDisplay());
     }
+    // One worker writes a claimed row before it can write a Clear queued
+    // during that write. The queue then yields Clear, then the new row.
+    {
+        ServerMailbox m;
+        active(m);
+        assert(m.pushDisplay(line('S')));
+        Record inflight{};
+        assert(m.claimForSend(inflight) && inflight.display.text[0] == 'S');
+        m.revokeDisplay();
+        Record clear = line('x');
+        clear.display.op = DisplayOp::Clear;
+        clear.display.row = 0;
+        clear.display.length = 0;
+        clear.display.text[0] = 0;
+        assert(m.pushDisplay(clear));
+        assert(m.pushDisplay(line('F')));
+        Record got{};
+        assert(m.claimForSend(got) && got.display.op == DisplayOp::Clear);
+        assert(m.claimForSend(got) && got.display.text[0] == 'F');
+        assert(!m.claimForSend(got));
+    }
     // Disconnect kills a dequeued epoch. The next session does not revive it.
     {
         ServerMailbox m;
