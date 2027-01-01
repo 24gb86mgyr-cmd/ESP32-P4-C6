@@ -2,6 +2,7 @@
 #include "NhPort.h"
 #include "NhCore.h"
 #include "NhSharedDict.h"
+#include "NhDispatch.h"
 #include "FourCastClient.h"
 #include "../WifiStation.h"
 #include <WiFi.h>
@@ -244,6 +245,7 @@ bool bridge(const char *cmd, Reply &out) {
 }
 }
 
+void nhPortSetModeHook(NHP4::ModeHook hook) { core.modeHook=hook; }
 void nhPortBegin() {
     if(started)return;
     core.begin(esp_random()); started=true;
@@ -277,15 +279,13 @@ bool nhPortCommand(const String &verb, const String &args, String &output) {
     }
     String cmd = expanded;
     Reply reply(text,sizeof text);
-    if(cmd=="NH NETINFO") {
-        output=wifiStationStatus();
-        output+=fresh()?"C5 framed ping fresh\n":"C5 framed ping unverified\n";
-        return true;
-    }
-    if(!core.execute(cmd.c_str(),metrics(true,cmd=="NH SYSTEM"||cmd=="NH STATUS"),reply) &&
-       !forecast(cmd.c_str(),reply) && !bridge(cmd.c_str(),reply)) {
-        reply.add("ERR unknown NH command; use NH HELP\n");
-    }
+    const NHP4::Owner owner=NHP4::dispatch(core,cmd.c_str(),reply,
+        [&]{output=wifiStationStatus();
+            output+=fresh()?"C5 framed ping fresh\n":"C5 framed ping unverified\n";},
+        [&](const char *c){return metrics(true,!strcmp(c,"NH SYSTEM")||!strcmp(c,"NH STATUS"));},
+        [&](const char *c,Reply &r){return forecast(c,r);},
+        [&](const char *c,Reply &r){return bridge(c,r);});
+    if(owner==NHP4::Owner::Netinfo)return true;
     output=reply.data;
     return true;
 }

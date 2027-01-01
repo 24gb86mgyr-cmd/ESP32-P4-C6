@@ -3,6 +3,7 @@
 // P4-specific implementation of the portable PHOSPHOR evidence/diagnostic contract.
 #include "EdgeEvidence.h"
 #include "C5Frame.h"
+#include "NhSharedDict.h"
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -61,15 +62,15 @@ constexpr size_t capabilityCount = sizeof capabilities / sizeof capabilities[0];
 
 // Explicit fixed-purpose read-only commands. No shell passthrough, signed mutations,
 // remote key provisioning, scans or radio-job starts in this first P4 bridge.
+static constexpr const char *c5Commands[] = {
+    "PING","INFO","STATUS","VERSION","MEMORY","UPTIME","CAPS","NETINFO",
+    "CHANNEL","TIME","BRIDGE STATUS","COMMANDS","MESH CAPS","MESH STATUS",
+    "MESH ZB DEVICES","MESH ZB NEIGHBORS","MESH ZB REPORTS",
+    "MESH TH NEIGHBORS","MESH TH ROUTERS","MESH TH ADDRS","MESH TH BR"
+};
 inline bool c5Allowed(const char *cmd) {
     if (!cmd) return false;
-    static const char *const allowed[] = {
-        "PING","INFO","STATUS","VERSION","MEMORY","UPTIME","CAPS","NETINFO",
-        "CHANNEL","TIME","BRIDGE STATUS","COMMANDS","MESH CAPS","MESH STATUS",
-        "MESH ZB DEVICES","MESH ZB NEIGHBORS","MESH ZB REPORTS",
-        "MESH TH NEIGHBORS","MESH TH ROUTERS","MESH TH ADDRS","MESH TH BR"
-    };
-    for (auto entry : allowed) if (!strcmp(cmd, entry)) return true;
+    for (auto entry : c5Commands) if (!strcmp(cmd, entry)) return true;
     if (strncmp(cmd,"4CAST ",6) || strlen(cmd) != 11) return false;
     for (unsigned i=6;i<11;++i) if(cmd[i]<'0'||cmd[i]>'9') return false;
     return true;
@@ -95,9 +96,34 @@ inline bool privateTarget(const char *text, uint8_t out[4]) {
     return true;
 }
 
+inline bool containsNoCase(const char *hay, const char *needle) {
+    const size_t n = strlen(needle);
+    if (!n) return true;
+    for (; *hay; ++hay) {
+        size_t i = 0;
+        while (i < n && hay[i]) {
+            char a = hay[i], b = needle[i];
+            if (a >= 'a' && a <= 'z') a = char(a - 32);
+            if (b >= 'a' && b <= 'z') b = char(b - 32);
+            if (a != b) break;
+            ++i;
+        }
+        if (i == n) return true;
+    }
+    return false;
+}
+inline const char *dictName(const NHShared::Command &c) {
+    return strncmp(c.name, "LAB ", 4) ? c.name : c.name + 4;
+}
+
+// Mode selection changes terminal state owned by the foreground shell. The shell
+// registers this; without it NH MODE reports selection as unavailable.
+using ModeHook = bool (*)(unsigned mode, Reply &out);
+
 class Core {
 public:
     NH::EvidenceJournal journal;
+    ModeHook modeHook = nullptr;
     void begin(uint32_t boot) { journal.boot=boot?boot:1; }
     void tick(const Metrics &m) {
         NH::EvidenceSample s;
@@ -125,12 +151,42 @@ public:
         if (!strcmp(cmd,"NH HELP")) {
             out.add("NIGHT HERON / P4\nNH CAPS | NH SYSTEM | NH MEMORY | NH UPTIME\n"
                     "NH HEALTH | NH POWER | NH SELFTEST | NH CHRONOS | NH NETINFO\n"
+                    "NH MODE [1-26|name] | NH DICT [text] | NH ALIASES\n"
                     "LAB EVIDENCE STATUS | SNAPSHOT | PAGE 1-8 | EXPORT\n"
                     "NH C5 TARGET <private IPv4> | NH C5 LINK | PING | STATUS\n"
                     "NH C5 RESULT | CANCEL | NH MESH CAPS | STATUS\n"
                     "NH 4CAST HOST <private IPv4> | <ZIP> [C/F] | STATUS | CANCEL\n"
                     "NH MESH ZB DEVICES | NEIGHBORS | REPORTS\n"
                     "NH MESH TH NEIGHBORS | ROUTERS | ADDRS | BR\n");
+        } else if (!strcmp(cmd,"NH MODE")||!strncmp(cmd,"NH MODE ",8)) {
+            if (!cmd[7]) {
+                out.add("MODES\n");
+                for (unsigned i=0;i<NHShared::modeCount;++i) out.add("%u. %s\n",i+1,NHShared::modeNames[i]);
+                out.add("Use NH MODE <1-26|name>\n");
+            } else if (const unsigned v=NHShared::modeNumber(cmd+8)) {
+                if (!modeHook) out.add("ERR mode selection unavailable\n");
+                else if (!modeHook(v,out)) out.add("ERR mode %u not selected\n",v);
+            } else out.add("ERR mode 1-26 or name\n");
+        } else if (!strcmp(cmd,"NH DICT")||!strncmp(cmd,"NH DICT ",8)) {
+            const char *query=cmd[7]?cmd+8:"";
+            unsigned found=0;
+            out.add("NH DICTIONARY | name | short | detail\n");
+            for (const auto &c:NHShared::coreDictionary) {
+                if (!containsNoCase(c.name,query)&&!containsNoCase(c.alias,query)&&!containsNoCase(c.detail,query)) continue;
+                out.add("%s | %s | %s\n",dictName(c),c.alias,c.detail);
+                ++found;
+            }
+            if (!strcmp(query,"C5")) {
+                for (auto c5:c5Commands) out.add("C5 %s | read-only via NH C5\n",c5);
+                found+=unsigned(sizeof c5Commands/sizeof c5Commands[0]);
+            }
+            if (!found) out.add("No dictionary match.\n");
+        } else if (!strcmp(cmd,"NH ALIASES")) {
+            out.add("NH SHORT FORMS | short = command\n");
+            for (const auto &c:NHShared::coreDictionary) out.add("%s = %s\n",c.alias,dictName(c));
+            out.add("? = HELP | ALS, ALIAS, LS, MAN = DICT\n"
+                    "WEXP = C5 INFO | WEXP C|I|S|V|P|D\n"
+                    "Terminal shortcuts are separate: use alias without NH.\n");
         } else if (!strcmp(cmd,"NH CAPS")||!strcmp(cmd,"NH MODULES")) {
             for (const auto &c:capabilities)
                 out.add("%s | %s | %s\n",c.id,c.route,c.detail);
@@ -171,6 +227,8 @@ public:
             for(unsigned i=0;i<journal.frozenCount;++i) row(out,journal.frozen[i]);
             out.add("EDGE_EVIDENCE_END BOOT=%08lX SNAP=%lu COUNT=%u\n",
                     (unsigned long)journal.boot,(unsigned long)journal.generation,journal.frozenCount);
+        } else if (!strcmp(cmd,"LAB EVIDENCE PAGE")||!strcmp(cmd,"NH EVIDENCE PAGE")) {
+            out.add("Usage: NH EVIDENCE PAGE <1-8>\n");
         } else if (!strncmp(cmd,"LAB EVIDENCE PAGE ",18)||!strncmp(cmd,"NH EVIDENCE PAGE ",17)) {
             unsigned page=0;
             if (!NH::evidencePage(cmd+(cmd[0]=='L'?18:17),page)) {

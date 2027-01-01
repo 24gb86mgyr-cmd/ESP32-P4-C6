@@ -30,6 +30,37 @@ static constexpr Command coreDictionary[] = {
     {"4CAST", "4C", "Weather from NEXUS; bare or five-digit ZIP"},
 };
 
+// P4 mode directory shared by the terminal shell and the NH MODE command.
+static constexpr unsigned modeCount = 26;
+static constexpr const char* modeNames[modeCount] = {
+    "HIZ","1WIRE","UART","HDUART","I2C","SPI","2WIRE","3WIRE","DIO","LED","INFRARED","USB",
+    "BLUETOOTH","WIFI","JTAG","I2S","CAN","ETHERNET","SUBGHZ","RFID","RF24","FM","CELL","LORA",
+    "EXPANDER","WEXP"};
+
+// Accepts a number 1-26, a mode name, or BLE (alias of 13). Case-insensitive; 0 = invalid.
+inline unsigned modeNumber(const char* text) {
+    if (!text || !*text) return 0;
+    char up[16];
+    size_t n = 0;
+    for (; text[n]; ++n) {
+        if (n + 1 >= sizeof up) return 0;
+        char c = text[n];
+        up[n] = (c >= 'a' && c <= 'z') ? char(c - 32) : c;
+    }
+    up[n] = 0;
+    if (!strcmp(up, "BLE")) return 13;
+    bool digits = true;
+    unsigned v = 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (up[i] < '0' || up[i] > '9') { digits = false; break; }
+        v = v * 10 + unsigned(up[i] - '0');
+    }
+    if (digits) return (v >= 1 && v <= modeCount) ? v : 0;
+    for (unsigned i = 0; i < modeCount; ++i)
+        if (!strcmp(up, modeNames[i])) return i + 1;
+    return 0;
+}
+
 inline bool normalize(const char* raw, char* out, size_t cap) {
     if (!cap) return false;
     size_t n = 0; bool space = true;
@@ -70,6 +101,7 @@ inline bool expand(char* cmd, size_t size) {
              strncmp(normalized, "ALIAS DEL", 9)) {
         name = "DICT"; tail = normalized + 5;
     }
+    else if (!strncmp(normalized, "ALS ", 4)) { name = "DICT"; tail = normalized + 3; }
     else if (!strcmp(normalized, "LS")) name = "DICT";
     else if (!strcmp(normalized, "MAN") || !strncmp(normalized, "MAN ", 4)) {
         name = "DICT"; tail = normalized + 3;
