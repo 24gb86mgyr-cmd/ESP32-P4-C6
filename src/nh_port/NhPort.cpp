@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "NhPort.h"
 #include "NhCore.h"
+#include "NhSharedDict.h"
 #include "FourCastClient.h"
 #include "../WifiStation.h"
 #include <WiFi.h>
@@ -13,6 +14,7 @@
 #include <freertos/task.h>
 #include <atomic>
 #include <new>
+#include <cstring>
 
 namespace {
 using namespace NHP4;
@@ -35,8 +37,6 @@ struct Result {
     char command[48]{};
     char text[NH::C5Frame::OUT+1]{};
 };
-// Only the worker writes workerResult and frame; only the loop writes lastResult.
-// Queue transfer is the synchronization boundary. One in-flight request.
 static Result lastResult{}, workerResult{};
 static NH::C5Frame frame;
 static bool haveResult=false;
@@ -60,8 +60,6 @@ Metrics metrics(bool detailed=false, bool imageSize=false) {
     Metrics m;
     m.monotonicUs=uint64_t(esp_timer_get_time());
     m.heap=ESP.getFreeHeap();
-    // Evidence sampling must not repeatedly verify the entire flash image.
-    // Fetch expensive diagnostics only on an explicit command.
     if(detailed) {
         m.heapMin=ESP.getMinFreeHeap();
         m.heapLargest=heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
@@ -171,7 +169,6 @@ bool forecast(const char *cmd, Reply &out) {
         if(weather.phase){out.add("ERR forecast request active\n");return true;}
         if(!privateTarget(arg+5,ip)){out.add("ERR private IPv4 required\n");return true;}
         snprintf(weatherHost,sizeof weatherHost,"%u.%u.%u.%u",unsigned(ip[0]),unsigned(ip[1]),unsigned(ip[2]),unsigned(ip[3]));
-        // A new host must not inherit a previous host's forecast.
         weather.view=NHWeather::View{}; weather.lastFailed=false; weather.status="SET ZIP";
         out.add("4CAST NEXUS host set for this boot only.\n");
         return true;
@@ -250,7 +247,6 @@ bool bridge(const char *cmd, Reply &out) {
 void nhPortBegin() {
     if(started)return;
     core.begin(esp_random()); started=true;
-    // No network join, radio initialization, filesystem or LVGL activity.
     core.tick(metrics());
 }
 void nhPortTick(bool bleActive) {
@@ -268,11 +264,18 @@ void nhPortTick(bool bleActive) {
     if(uint32_t(now-lastSample)>=250) {lastSample=now;core.tick(metrics());}
 }
 bool nhPortCommand(const String &verb, const String &args, String &output) {
-    if(verb!="nh" && verb!="lab")return false;
-    String cmd=verb;
-    if(args.length()){cmd+=" ";cmd+=args;}
-    cmd.toUpperCase();
-    if(verb=="lab" && !cmd.startsWith("LAB EVIDENCE"))return false;
+    char expanded[256];
+    switch (NHShared::preparePortCommand(verb.c_str(), args.c_str(), expanded, sizeof expanded)) {
+    case NHShared::PortPrep::Ignore: return false;
+    case NHShared::PortPrep::TooLong:
+        output = "ERR command too long\n";
+        return true;
+    case NHShared::PortPrep::BadExpand:
+        output = "ERR alias expansion failed\n";
+        return true;
+    case NHShared::PortPrep::Ok: break;
+    }
+    String cmd = expanded;
     Reply reply(text,sizeof text);
     if(cmd=="NH NETINFO") {
         output=wifiStationStatus();
