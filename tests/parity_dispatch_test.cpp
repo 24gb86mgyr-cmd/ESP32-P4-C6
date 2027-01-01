@@ -1,8 +1,10 @@
 // Production-path regression: preparePortCommand (the prefix of nhPortCommand)
-// then NhCore::execute. nhPortCommand itself is not host-linked; it depends on
-// Arduino String, Wi-Fi and FreeRTOS. This is the same decision order.
+// then NHP4::dispatch (the function nhPortCommand calls). nhPortCommand itself is
+// not host-linked: it depends on Arduino String, Wi-Fi and FreeRTOS. The forecast
+// and C5 bridge owners are counting stand-ins here; they are target-only.
 // g++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/parity_dispatch_test.cpp -o /tmp/parity_dispatch && /tmp/parity_dispatch
 #include "nh_port/NhCore.h"
+#include "nh_port/NhDispatch.h"
 #include "nh_port/NhSharedDict.h"
 #include <cassert>
 #include <cstdio>
@@ -103,7 +105,6 @@ int main() {
     expectCmd("nh", "net", "NH NETINFO");
     { Reply out(text, sizeof text); assert(!core.execute("NH NETINFO", m, out)); }
     expectCmd("nh", "m 14", "NH MODE 14");
-    { Reply out(text, sizeof text); assert(!core.execute("NH MODE 14", m, out)); }
     assert(prep("nh", "m 14", buf, sizeof buf) == NHShared::PortPrep::Ok);
     assert(!strcmp(NHShared::canonicalModeArgs(buf), "14"));
     expectCmd("nh", "mode", "NH MODE");
@@ -111,14 +112,66 @@ int main() {
     assert(!NHShared::canonicalModeArgs("NH MODEM 14"));
     assert(!NHShared::canonicalModeArgs("MODE 14"));
     assert(!NHShared::canonicalModeArgs(nullptr));
-    expectCmd("nh", "a", "NH ALIASES");
-    expectExec(core, m, "nh", "a", "NH ALIASES", "NH LEP = NH EVIDENCE PAGE");
-    expectCmd("nh", "d", "NH DICT");
-    expectExec(core, m, "nh", "d", "NH DICT", "NH MODE (M)");
-    expectExec(core, m, "nh", "d LEP", "NH DICT LEP", "NH EVIDENCE PAGE (LEP)");
-    expectExec(core, m, "nh", "dict UNKNOWN", "NH DICT UNKNOWN", "No matching");
-    expectCmd("nh", "lep", "NH EVIDENCE PAGE");
-    expectExec(core, m, "nh", "lep", "NH EVIDENCE PAGE", "ERR usage: NH EVIDENCE PAGE 1-8");
+    // NH MODE / DICT / ALIASES / bare LEP are owned by execute, not "unknown".
+    static unsigned modeCalls, lastMode;
+    core.modeHook = [](unsigned v, Reply& r) { ++modeCalls; lastMode = v; r.add("mode %u\n", v); return true; };
+    expectExec(core, m, "nh", "m 14", "NH MODE 14", "mode 14");
+    assert(modeCalls == 1 && lastMode == 14);
+    expectExec(core, m, "nh", "mode wifi", "NH MODE WIFI", "mode 14");
+    expectExec(core, m, "nh", "mode ble", "NH MODE BLE", "mode 13");
+    expectExec(core, m, "nh", "mode 27", "NH MODE 27", "ERR mode 1-26 or name");
+    expectExec(core, m, "nh", "mode 0", "NH MODE 0", "ERR mode 1-26 or name");
+    expectExec(core, m, "nh", "mode 1x", "NH MODE 1X", "ERR mode 1-26 or name");
+    assert(modeCalls == 3);
+    expectExec(core, m, "nh", "mode", "NH MODE", "14. WIFI");
+    { Reply out(text, sizeof text); assert(!core.execute("NH MODEM 14", m, out)); }
+    assert(modeCalls == 3);
+    core.modeHook = nullptr;
+    expectExec(core, m, "nh", "m 14", "NH MODE 14", "ERR mode selection unavailable");
+
+    expectExec(core, m, "nh", "d", "NH DICT", "EVIDENCE PAGE | LEP");
+    expectExec(core, m, "nh", "dict mem", "NH DICT MEM", "MEMORY | MEM");
+    expectExec(core, m, "nh", "als chrono", "NH DICT CHRONO", "CHRONOS | CH");
+    expectExec(core, m, "nh", "dict zzzz", "NH DICT ZZZZ", "No dictionary match.");
+    expectExec(core, m, "nh", "wexp d", "NH DICT C5", "C5 PING");
+    expectExec(core, m, "nh", "a", "NH ALIASES", "LEP = EVIDENCE PAGE");
+    expectExec(core, m, "nh", "aliases", "NH ALIASES", "Terminal shortcuts are separate");
+
+    expectExec(core, m, "nh", "lep", "NH EVIDENCE PAGE", "Usage: NH EVIDENCE PAGE <1-8>");
+    expectExec(core, m, "nh", "evidence page", "NH EVIDENCE PAGE", "Usage: NH EVIDENCE PAGE <1-8>");
+    expectExec(core, m, "lab", "evidence page", "LAB EVIDENCE PAGE", "Usage: NH EVIDENCE PAGE <1-8>");
+    assert(prep("nh", "lab evidence page", buf, sizeof buf) == NHShared::PortPrep::BadExpand);
+
+    // Exactly-once dispatch through NHP4::dispatch, in production order.
+    {
+        unsigned net = 0, fc = 0, br = 0, met = 0;
+        auto run = [&](const char* verb, const char* args) {
+            net = fc = br = met = 0;
+            char c[256];
+            assert(prep(verb, args, c, sizeof c) == NHShared::PortPrep::Ok);
+            Reply out(text, sizeof text);
+            return NHP4::dispatch(core, c, out,
+                [&] { ++net; },
+                [&](const char*) { ++met; return m; },
+                [&](const char* cmd, Reply& r) {
+                    if (strncmp(cmd, "NH 4CAST ", 9)) return false;
+                    ++fc; r.add("fc\n"); return true; },
+                [&](const char* cmd, Reply& r) {
+                    if (strncmp(cmd, "NH C5 ", 6) && strncmp(cmd, "NH MESH ", 8)) return false;
+                    ++br; r.add("br\n"); return true; });
+        };
+        assert(run("nh", "net") == NHP4::Owner::Netinfo && net == 1 && met == 0 && fc == 0 && br == 0);
+        assert(run("nh", "mem") == NHP4::Owner::Core && met == 1 && net + fc + br == 0);
+        assert(run("nh", "d") == NHP4::Owner::Core && met == 1 && net + fc + br == 0);
+        assert(run("nh", "4c 02129") == NHP4::Owner::Forecast && fc == 1 && net + br == 0);
+        assert(run("nh", "wexp p") == NHP4::Owner::Bridge && br == 1 && net + fc == 0);
+        assert(run("nh", "mesh caps") == NHP4::Owner::Bridge && br == 1);
+        assert(run("nh", "nosuchthing") == NHP4::Owner::Unknown && net + fc + br == 0);
+        Reply out(text, sizeof text);
+        NHP4::dispatch(core, "NH NOSUCH", out, [] {}, [&](const char*) { return m; },
+                       [](const char*, Reply&) { return false; }, [](const char*, Reply&) { return false; });
+        assert(strstr(text, "ERR unknown NH command"));
+    }
 
     printf("parity dispatch production-path tests PASS\n");
     return 0;

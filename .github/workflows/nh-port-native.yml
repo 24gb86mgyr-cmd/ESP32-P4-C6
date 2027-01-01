@@ -27,6 +27,12 @@ jobs:
         run: |
           g++ -std=c++14 -Wall -Wextra -Werror -Isrc tests/nh_fourcast2_test.cpp -o /tmp/nh-4cast-test
           /tmp/nh-4cast-test
+      - name: Production command parity (dictionary, dispatch, NH MODE/DICT/ALIASES/LEP)
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -Isrc tests/parity_shared_dict_test.cpp -o /tmp/parity-dict
+          /tmp/parity-dict
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -Isrc tests/parity_dispatch_test.cpp -o /tmp/parity-dispatch
+          /tmp/parity-dispatch
       - name: Exact additive integration guard
         run: |
           python3 tests/test_nh_wire.py

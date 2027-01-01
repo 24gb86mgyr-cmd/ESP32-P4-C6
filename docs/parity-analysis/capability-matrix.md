@@ -19,12 +19,12 @@
 
 | ADV Command | Alias | P4 Status | Notes / Reuse |
 |-------------|----------------|----------|---------------|
-| HELP / DICT / ALIASES | H / D / A | Implemented | Existing WEXP alias/manual + NH HELP in NhCore. |
+| HELP / DICT / ALIASES | H / D / A | Implemented | Local `dict`/`alias` plus `NH HELP`, `NH DICT [text]`, `NH ALIASES` in `NhCore::execute` (NH short forms only; user shortcuts stay with local `alias`). |
 | SYSTEM / INFO / MEMORY / UPTIME / POWER | SYS / I / MEM / UP / PWR | Implemented | NhCore::execute; PSRAM and CPU metrics exposed. |
 | HEALTH / SELFTEST / CHRONOS | HL / ST / CH | Implemented | Passive snapshot; no bus/RF probe. |
 | NETINFO / CONNECT / STATUS | NET / C / S | Implemented | Mode 14/26 via WifiStation; NH NETINFO overlays C5 freshness. |
 | CAPS / MODULES | CAP | Implemented | NhCore capabilities[] registry. |
-| LAB EVIDENCE STATUS / SNAPSHOT / PAGE / EXPORT | LES / LEF / LEP | Implemented | EdgeEvidence.h reused; host tests exist. |
+| LAB EVIDENCE STATUS / SNAPSHOT / PAGE / EXPORT | LES / LEF / LEP | Implemented | EdgeEvidence.h reused; host tests exist. Bare `NH LEP` / `NH EVIDENCE PAGE` returns a page-usage error. |
 | C5 PING / STATUS / RESULT / CANCEL / TARGET / LINK | WP / WS / WR / WC | Partial | Framed TCP worker; authenticated NEXUS preferred when READY. |
 | 4CAST / 4C | 4C | Partial | FourCastClient + 4C2 parser reused; explicit private NEXUS host. |
 | MESH CAPS / STATUS / ZB DEVICES / TH NEIGHBORS | — | Partial | Allowlist + queue path; C5 image capability not guaranteed. |
@@ -37,7 +37,7 @@
 | WEB STATUS | WEB | Missing | On-device web console not ported. |
 | ZT / ZT STATUS / ZT DO | — | Partial | Mesh inventory path present; signed mutation excluded. |
 | DISPLAY STATUS | DS | Partial | LVGL/MIPI path exists; PHOSPHOR NEON geometry not yet matched. |
-| MODE / EXIT / LS | M / QUIT | Implemented | Existing 26-mode table; NH commands additive. |
+| MODE / EXIT / LS | M / QUIT | Implemented | Existing 26-mode table (shared `NHShared::modeNames`). `NH MODE [n\|name]` selects through a shell hook; modes without a P4 backend answer `UNSUPPORTED`. |
 
 ## Mode-by-Mode Comparison
 

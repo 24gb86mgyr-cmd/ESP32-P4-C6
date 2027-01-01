@@ -27,7 +27,7 @@ static NHUplink::RemoteTransition uplinkTransition;
 static lv_obj_t *out,*in,*kb,*toggle,*prompt;
 static bool visible=false, selecting=false;
 static int mode=1;
-static const char *modes[]={"HIZ","1WIRE","UART","HDUART","I2C","SPI","2WIRE","3WIRE","DIO","LED","INFRARED","USB","BLUETOOTH","WIFI","JTAG","I2S","CAN","ETHERNET","SUBGHZ","RFID","RF24","FM","CELL","LORA","EXPANDER","WEXP"};
+static const char *const *modes=NHShared::modeNames;
 static String logbuf,serialbuf,history;
 static bool serialCR = false;
 static bool serialOverflow = false;
@@ -438,6 +438,17 @@ static void profileKey(int id, char value) {
     lv_textarea_add_char(in,entry==Entry::Secret?'*':value);
 }
 
+// NH MODE <n> reaches the foreground shell through this hook so it has the same
+// effect as the local mode command.
+static bool nhModeHook(unsigned v,NHP4::Reply &out){
+ if(v<1||v>26)return false;
+ if(mode==13&&v!=13&&bleReady&&!nhNexusOwnsRadio())ble_gap_disc_cancel();
+ mode=v;selecting=false;
+ out.add("%s selected | %s\n",modes[v-1],modeInfo(v));
+ if(!strcmp(modeInfo(v),"Pending"))out.add("UNSUPPORTED: no P4 backend for this mode yet.\n");
+ return true;
+}
+
 static void execute(String cmd,bool fromUSB=false){
  cmd.replace('\t',' ');
  cmd.trim(); if(!cmd.length()){serialPrompt();return;}
@@ -453,18 +464,6 @@ static void execute(String cmd,bool fromUSB=false){
  recall.add(history.c_str());
  append(String(modes[mode-1])+"> "+history+"\n",!fromUSB);
  String modeOutput;
- // Reuse the existing foreground selector for namespaced mode commands.
- // Only a complete, successful expansion may change the dispatch verb.
- if(!selecting && verb=="nh") {
-     char canonical[256];
-     if(NHShared::preparePortCommand(verb.c_str(),args.c_str(),canonical,sizeof canonical)
-             == NHShared::PortPrep::Ok) {
-         if(const char* modeArgs=NHShared::canonicalModeArgs(canonical)) {
-             verb="mode";
-             args=modeArgs;
-         }
-     }
- }
  String lower=verb+(args.length()?String(" ")+args:String(""));
  if(!selecting && nexusDispatch(verb,args)){}
  else if(!selecting && nhPortCommand(verb,args,modeOutput)){append(modeOutput);if(verb=="nh"&&args.equalsIgnoreCase("netinfo"))append(nhNexusLinkStatus());}
@@ -794,6 +793,7 @@ void setup(){
     nexusBootPending=nhNexusAutoWanted();
     if(nexusBootPending)wifiStationCancelBootJoin();
     nhPortBegin();
+    nhPortSetModeHook(nhModeHook);
     Serial.printf("[diag %lu ms] wEXP-32 R01.6.7 diagnostic boot reset_reason=%d\r\n",
                   millis(), static_cast<int>(esp_reset_reason()));
     if(board_p4_display_init()!=ESP_OK)return;if(!lvgl_glue_start(false))return;lv_obj_t *s=lv_scr_act();style(s);lv_obj_clear_flag(s,LV_OBJ_FLAG_SCROLLABLE);auto title=lv_label_create(s);style(title);lv_label_set_text(title,"wEXP-32   R01.6.7");lv_obj_set_pos(title,10,8);toggle=lv_btn_create(s);style(toggle);lv_obj_set_size(toggle,120,30);lv_obj_set_pos(toggle,674,2);auto t=lv_label_create(toggle);lv_obj_center(t);lv_obj_add_event_cb(toggle,[](lv_event_t*){uplinkTogglePreempted=uplinkBusy();if(uplinkTogglePreempted)uplinkLocalAction();},LV_EVENT_PRESSED,nullptr);lv_obj_add_event_cb(toggle,[](lv_event_t*){const bool takeLocal=uplinkTogglePreempted||uplinkBusy();uplinkTogglePreempted=false;uplinkLocalAction();layout(takeLocal?true:!visible);},LV_EVENT_CLICKED,nullptr);out=lv_textarea_create(s);style(out);lv_obj_set_pos(out,5,34);lv_obj_set_width(out,790);lv_obj_clear_flag(out,LV_OBJ_FLAG_CLICK_FOCUSABLE);lv_obj_set_style_opa(out,LV_OPA_TRANSP,LV_PART_CURSOR);prompt=lv_label_create(s);style(prompt);lv_obj_set_x(prompt,8);lv_label_set_text(prompt,"HIZ>");in=lv_textarea_create(s);style(in);lv_textarea_set_one_line(in,true);lv_obj_set_size(in,680,36);lv_obj_set_x(in,114);lv_obj_set_style_anim_time(in,800,LV_PART_CURSOR);lv_obj_add_event_cb(in,[](lv_event_t*){uplinkLocalAction();},LV_EVENT_PRESSED,nullptr);lv_obj_add_event_cb(in,[](lv_event_t*){uplinkLocalAction();layout(true);},LV_EVENT_CLICKED,nullptr);keyboard(s);layout(false);append("wEXP-32\nFork of geo-tp ESP32-Bit-Pirate v1.9 (MIT)\n\nP4 / C6 - Remote C5 - Remote Pi\nls -Al | help | manual | alias | about\nTouch the input field to type.\n\n");
