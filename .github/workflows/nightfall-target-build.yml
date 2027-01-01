@@ -15,6 +15,10 @@ jobs:
   p4:
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        flavor: [unprovisioned, transport-compile]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -46,6 +50,21 @@ jobs:
           python3 -m unittest discover -s tests -p test_p4_evidence.py
       - name: Install pinned PlatformIO
         run: python -m pip install platformio==6.2.0
+      - name: Generate disposable key for transport compile only
+        if: matrix.flavor == 'transport-compile'
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p include
+          git check-ignore include/UplinkLocal.h
+          python - <<'PY'
+          import secrets
+          from pathlib import Path
+          p = Path("include/UplinkLocal.h")
+          assert not p.exists()
+          key = ",".join(f"0x{value:02x}" for value in secrets.token_bytes(32))
+          p.write_text("#pragma once\n#include <stdint.h>\nstatic constexpr uint8_t NH_UPLINK_PSK[32] = {" + key + "};\n")
+          PY
       - name: Compile jc4880p4 and record evidence
         run: |
           set -euo pipefail
@@ -56,9 +75,16 @@ jobs:
           pio --version | tee build-evidence/platformio.txt
           pio run -e jc4880p4 2>&1 | tee build-evidence/build.log
           pio pkg list -e jc4880p4 | tee build-evidence/packages.txt
-          cp .pio/build/jc4880p4/firmware.{bin,elf} build-evidence/
-          (cd build-evidence && sha256sum firmware.bin firmware.elf > SHA256SUMS)
-      - if: always()
+          if [ "${{ matrix.flavor }}" = unprovisioned ]; then
+            cp .pio/build/jc4880p4/firmware.{bin,elf} build-evidence/
+            (cd build-evidence && sha256sum firmware.bin firmware.elf | tee SHA256SUMS)
+          else
+            echo "Transport-enabled compile passed; credential-bearing image will not be published."
+          fi
+      - name: Remove disposable key and transport build
+        if: always() && matrix.flavor == 'transport-compile'
+        run: rm -f include/UplinkLocal.h && rm -rf .pio/build/jc4880p4
+      - if: always() && matrix.flavor == 'unprovisioned'
         uses: actions/upload-artifact@v4
         with:
           name: jc4880p4-${{ github.event.pull_request.head.sha || github.sha }}
