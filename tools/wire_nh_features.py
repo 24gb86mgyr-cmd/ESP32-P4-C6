@@ -10,22 +10,18 @@ import os
 import tempfile
 
 WIRING = (
-    ('#include "WifiStation.h"\n', '#include "WifiStation.h"\n#include "nh_port/NhPort.h"\n#include "nh_port/NhPanel.h"\n'),
-    ('static void append(String s, bool mirror=true){logbuf+=s;',
-     'static void append(String s, bool mirror=true){nhPanelAppend(s);logbuf+=s;'),
-    ('    wifiLoadProfile();\n', '    wifiLoadProfile();\n    nhPortBegin();\n'),
-    (' if(verb=="setup" && !selecting && (mode==14 || mode==26)){',
-     ' if(!selecting && nhPortCommand(verb,args,modeOutput)){append(modeOutput);}\n'
-     ' else if(verb=="setup" && !selecting && (mode==14 || mode==26)){'),
-    ('    nh_shell_install(s, title, toggle, out, prompt, in, kb, nh_layout);\n',
-     '    nh_shell_install(s, title, toggle, out, prompt, in, kb, nh_layout);\n'
-     '    nhPanelInstall(s, [](const char *command){execute(String(command));});\n'),
-    ('lvgl_glue_handler();\n    if(entry!=Entry::None) {',
-     'lvgl_glue_handler();\n'
-     '    nhPanelTick();\n'
-     '    static uint32_t nhPollAt=0;\n'
-     '    if(uint32_t(millis()-nhPollAt)>=250){nhPollAt=millis();nhPortTick(bleReady&&ble_gap_disc_active());}\n'
-     '    if(entry!=Entry::None) {'),
+    ("#include \"WifiStation.h\"\n#include \"nh_port/NexusBle.h\"\n",
+     "#include \"WifiStation.h\"\n#include \"nh_port/NhPort.h\"\n#include \"nh_port/NexusBle.h\"\n#include \"nh_port/NhPanel.h\"\n"),
+    ("static void append(String s, bool mirror=true){logbuf+=s;",
+     "static void append(String s, bool mirror=true){nhPanelAppend(s);logbuf+=s;"),
+    ("    if(nexusBootPending)wifiStationCancelBootJoin();\n",
+     "    if(nexusBootPending)wifiStationCancelBootJoin();\n    nhPortBegin();\n"),
+    (" if(!selecting && nexusDispatch(verb,args)){}\n else if(verb==\"setup\" && !selecting && (mode==14 || mode==26)){",
+     " if(!selecting && nexusDispatch(verb,args)){}\n else if(!selecting && nhPortCommand(verb,args,modeOutput)){append(modeOutput);if(verb==\"nh\"&&args.equalsIgnoreCase(\"netinfo\"))append(nhNexusLinkStatus());}\n else if(verb==\"setup\" && !selecting && (mode==14 || mode==26)){"),
+    ("    nh_shell_install(s, title, toggle, out, prompt, in, kb, nh_layout);\n",
+     "    nh_shell_install(s, title, toggle, out, prompt, in, kb, nh_layout);\n    nhPanelInstall(s, [](const char *command){uplinkLocalAction();execute(String(command));});\n"),
+    ("    refreshUplinkIdleControl();\n    if(entry!=Entry::None) {",
+     "    refreshUplinkIdleControl();\n    nhPanelTick();\n    static uint32_t nhPollAt=0;\n    if(uint32_t(millis()-nhPollAt)>=250){nhPollAt=millis();nhPortTick(bleReady&&ble_gap_disc_active());}\n    if(entry!=Entry::None) {"),
 )
 SHELL_WIRING = (
     ('extern "C" void nh_shell_show_home(void) {\n  if (!installed || !home_root) return;\n',
