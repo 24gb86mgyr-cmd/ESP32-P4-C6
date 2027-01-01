@@ -181,6 +181,16 @@ inline bool expandNamespaced(char* cmd, size_t size) {
     return n >= 0 && size_t(n) < size;
 }
 
+// Only the canonical NH MODE command is allowed to enter the existing
+// foreground shell mode selector. Do not route a failed expansion or a
+// similarly named command. The returned pointer borrows the input buffer.
+inline const char* canonicalModeArgs(const char* cmd) {
+    if (!cmd) return nullptr;
+    if (!strcmp(cmd, "NH MODE")) return cmd + 7;
+    if (!strncmp(cmd, "NH MODE ", 8)) return cmd + 8;
+    return nullptr;
+}
+
 // Host-callable prefix of nhPortCommand. Firmware calls this before
 // NhCore::execute, forecast, and the C5 bridge. Arduino String stays in NhPort.cpp.
 enum class PortPrep { Ignore, Ok, TooLong, BadExpand };

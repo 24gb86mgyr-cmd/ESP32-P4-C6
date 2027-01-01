@@ -1,0 +1,93 @@
+name: NIGHTFALL P4 candidate build
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'platformio.ini'
+      - 'lib/**'
+      - 'vendor/**'
+      - '.github/workflows/nightfall-target-build.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  p4:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        flavor: [unprovisioned, transport-compile]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Strict native regression
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          for file in tests/*.cpp; do
+            name=$(basename "$file" .cpp)
+            g++ -std=c++17 -Wall -Wextra -Werror -Isrc "$file" -o "$tmp/$name"
+            if [ "$name" = nh_nexus_interop ]; then
+              # Interop executable is a CLI fixture helper, not a standalone test.
+              "$tmp/$name" requests > "$tmp/requests"
+              test "$(wc -l < "$tmp/requests")" -eq 4
+            else
+              "$tmp/$name"
+            fi
+          done
+          printf '#include "nh_port/UplinkEndpoint.h"\nint main(){}\n' | g++ -x c++ -std=c++14 -Wall -Wextra -Werror -Isrc -fsyntax-only -
+          python3 tests/test_nh_wire.py
+          python3 tools/wire_nh_features.py --check
+          python3 scripts/check_main_entrypoint.py
+          python3 -m unittest discover -s tests -p test_p4_evidence.py
+      - name: Install pinned PlatformIO
+        run: python -m pip install platformio==6.2.0
+      - name: Generate disposable key for transport compile only
+        if: matrix.flavor == 'transport-compile'
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p include
+          git check-ignore include/UplinkLocal.h
+          python - <<'PY'
+          import secrets
+          from pathlib import Path
+          p = Path("include/UplinkLocal.h")
+          assert not p.exists()
+          key = ",".join(f"0x{value:02x}" for value in secrets.token_bytes(32))
+          p.write_text("#pragma once\n#include <stdint.h>\nstatic constexpr uint8_t NH_UPLINK_PSK[32] = {" + key + "};\n")
+          PY
+      - name: Compile jc4880p4 and record evidence
+        run: |
+          set -euo pipefail
+          mkdir -p build-evidence
+          git rev-parse HEAD | tee build-evidence/source-sha.txt
+          git status --porcelain --untracked-files=no | tee build-evidence/tracked-status.txt
+          test ! -s build-evidence/tracked-status.txt
+          pio --version | tee build-evidence/platformio.txt
+          pio run -e jc4880p4 2>&1 | tee build-evidence/build.log
+          pio pkg list -e jc4880p4 | tee build-evidence/packages.txt
+          if [ "${{ matrix.flavor }}" = unprovisioned ]; then
+            cp .pio/build/jc4880p4/firmware.{bin,elf} build-evidence/
+            (cd build-evidence && sha256sum firmware.bin firmware.elf | tee SHA256SUMS)
+          else
+            echo "Transport-enabled compile passed; credential-bearing image will not be published."
+          fi
+      - name: Remove disposable key and transport build
+        if: always() && matrix.flavor == 'transport-compile'
+        run: rm -f include/UplinkLocal.h && rm -rf .pio/build/jc4880p4
+      - if: always() && matrix.flavor == 'unprovisioned'
+        uses: actions/upload-artifact@v4
+        with:
+          name: jc4880p4-${{ github.event.pull_request.head.sha || github.sha }}
+          path: build-evidence/
+          if-no-files-found: warn
+          retention-days: 14

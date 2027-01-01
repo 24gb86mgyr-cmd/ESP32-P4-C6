@@ -104,9 +104,14 @@ int main() {
     { Reply out(text, sizeof text); assert(!core.execute("NH C5 PING", m, out)); }
     expectCmd("nh", "net", "NH NETINFO");
     { Reply out(text, sizeof text); assert(!core.execute("NH NETINFO", m, out)); }
-    expectCmd("nh", "net", "NH NETINFO");
-    { Reply out(text, sizeof text); assert(!core.execute("NH NETINFO", m, out)); }
-
+    expectCmd("nh", "m 14", "NH MODE 14");
+    assert(prep("nh", "m 14", buf, sizeof buf) == NHShared::PortPrep::Ok);
+    assert(!strcmp(NHShared::canonicalModeArgs(buf), "14"));
+    expectCmd("nh", "mode", "NH MODE");
+    assert(!strcmp(NHShared::canonicalModeArgs("NH MODE"), ""));
+    assert(!NHShared::canonicalModeArgs("NH MODEM 14"));
+    assert(!NHShared::canonicalModeArgs("MODE 14"));
+    assert(!NHShared::canonicalModeArgs(nullptr));
     // NH MODE / DICT / ALIASES / bare LEP are owned by execute, not "unknown".
     static unsigned modeCalls, lastMode;
     core.modeHook = [](unsigned v, Reply& r) { ++modeCalls; lastMode = v; r.add("mode %u\n", v); return true; };
@@ -119,6 +124,8 @@ int main() {
     expectExec(core, m, "nh", "mode 1x", "NH MODE 1X", "ERR mode 1-26 or name");
     assert(modeCalls == 3);
     expectExec(core, m, "nh", "mode", "NH MODE", "14. WIFI");
+    { Reply out(text, sizeof text); assert(!core.execute("NH MODEM 14", m, out)); }
+    assert(modeCalls == 3);
     core.modeHook = nullptr;
     expectExec(core, m, "nh", "m 14", "NH MODE 14", "ERR mode selection unavailable");
 

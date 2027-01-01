@@ -158,12 +158,12 @@ public:
                     "NH 4CAST HOST <private IPv4> | <ZIP> [C/F] | STATUS | CANCEL\n"
                     "NH MESH ZB DEVICES | NEIGHBORS | REPORTS\n"
                     "NH MESH TH NEIGHBORS | ROUTERS | ADDRS | BR\n");
-        } else if (!strcmp(cmd,"NH MODE")||!strncmp(cmd,"NH MODE ",8)) {
-            if (!cmd[7]) {
+        } else if (const char* modeArgs=NHShared::canonicalModeArgs(cmd)) {
+            if (!*modeArgs) {
                 out.add("MODES\n");
                 for (unsigned i=0;i<NHShared::modeCount;++i) out.add("%u. %s\n",i+1,NHShared::modeNames[i]);
                 out.add("Use NH MODE <1-26|name>\n");
-            } else if (const unsigned v=NHShared::modeNumber(cmd+8)) {
+            } else if (const unsigned v=NHShared::modeNumber(modeArgs)) {
                 if (!modeHook) out.add("ERR mode selection unavailable\n");
                 else if (!modeHook(v,out)) out.add("ERR mode %u not selected\n",v);
             } else out.add("ERR mode 1-26 or name\n");

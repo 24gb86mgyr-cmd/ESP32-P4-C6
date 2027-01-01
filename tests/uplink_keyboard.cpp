@@ -138,5 +138,91 @@ int main() {
       f.draft="new-local";f.cursor=f.draft.size();
       k.disconnect(sid);
       assert(f.draft=="new-local" && !f.hidden && f.executed.empty()); }
-    puts("uplink_keyboard: 12 scenarios PASS");
+    // A remote view change releases the editor but keeps the authorized
+    // session, so navigation is not disconnected by leaving the terminal.
+    { Fake f;Keyboard k(f);pair(k,f);
+      uint32_t seq=0;type(k,"AB",seq);k.tick(1);
+      assert(f.draft=="AB"&&f.hidden);
+      k.transition();              // remote navigation switches view
+      f.eligible=false;            // terminal no longer on screen
+      k.tick(2);
+      assert(k.state()==SessionState::Active);
+      assert(!f.hidden&&f.ends==1&&f.draft.empty());
+      assert(f.starts==1);
+      f.eligible=true;             // back on an eligible terminal
+      k.tick(3);
+      assert(k.state()==SessionState::Active);
+      assert(f.hidden&&f.starts==2);
+      type(k,"C",seq,4);k.tick(4);
+      assert(f.draft=="C"); }
+    // Releasing twice does not release twice, and a local draft blocks re-take.
+    { Fake f;Keyboard k(f);pair(k,f);
+      k.transition();f.eligible=false;k.tick(2);
+      assert(k.state()==SessionState::Active&&f.ends==1);
+      k.transition();assert(f.ends==1);
+      f.eligible=true;f.draft="LOCAL";f.cursor=5;
+      k.tick(3);
+      assert(k.state()==SessionState::Active&&!f.hidden&&f.starts==1);
+      assert(f.draft=="LOCAL"); }
+    // A text record with no eligible terminal is a violation, not a queued key.
+    { Fake f;Keyboard k(f);pair(k,f);
+      uint32_t seq=0;type(k,"A",seq);k.tick(1);
+      f.eligible=false;k.tick(2);
+      assert(k.state()==SessionState::Active);
+      assert(feed(k,++seq,Kind::Text,'X',3)==InputResult::Ended);
+      assert(k.state()!=SessionState::Active);
+      assert(!f.hidden&&f.draft.empty()); }
+    // Local override stays absolute even while the editor is detached.
+    { Fake f;Keyboard k(f);pair(k,f);
+      uint32_t seq=0;type(k,"A",seq);k.tick(1);
+      f.eligible=false;k.tick(2);
+      assert(k.state()==SessionState::Active);
+      k.localAction();
+      assert(k.state()!=SessionState::Active);
+      assert(!f.hidden&&f.draft.empty());
+      f.eligible=true;k.tick(3);
+      assert(!f.hidden&&f.starts==1); }
+    // Queued input and the projected line belong to the window that closed:
+    // a full remote navigation cycle must never execute a draft typed before
+    // the view change, and sequence tracking must stay contiguous afterwards.
+    { Fake f;Keyboard k(f);pair(k,f);
+      uint32_t seq=0;
+      assert(feed(k,++seq,Kind::Text,'H')==InputResult::Accepted);
+      assert(feed(k,++seq,Kind::Text,'E')==InputResult::Accepted);
+      assert(feed(k,++seq,Kind::Text,'L')==InputResult::Accepted);
+      assert(feed(k,++seq,Kind::Text,'P')==InputResult::Accepted);
+      assert(k.state()==SessionState::Active&&f.draft.empty());
+      k.transition();                 // remote navigation leaves the terminal
+      f.eligible=false;k.tick(2);     // foreground sees the new view
+      f.eligible=true;k.tick(3);      // and returns to the terminal later
+      assert(k.state()==SessionState::Active&&f.hidden&&f.starts==2);
+      assert(f.draft.empty()&&f.executed.empty());
+      // Contiguity preserved across the boundary: the discarded events cannot
+      // be replayed, and the next new event must still follow them.
+      assert(feed(k,4,Kind::Text,'X',4)==InputResult::Ended);
+      assert(k.state()!=SessionState::Active);
+      f.eligible=true;k.tick(5); }
+    { Fake f;Keyboard k(f);pair(k,f);
+      uint32_t seq=0;
+      assert(feed(k,++seq,Kind::Text,'H')==InputResult::Accepted);
+      assert(feed(k,++seq,Kind::Enter,0,1)==InputResult::Accepted);
+      k.transition();f.eligible=false;k.tick(2);
+      f.eligible=true;k.tick(3);
+      assert(k.state()==SessionState::Active&&f.executed.empty());
+      assert(feed(k,3,Kind::Text,'A',4)==InputResult::Accepted);
+      k.tick(4);
+      assert(f.draft=="A");
+      assert(feed(k,4,Kind::Enter,0,5)==InputResult::Accepted);
+      k.tick(5);
+      assert((f.executed==std::vector<std::string>{"A"}));
+      assert(k.state()==SessionState::Active); }
+    // Input is accepted only while the adapter owns an eligible terminal, not
+    // merely while one is on screen.
+    { Fake f;Keyboard k(f);pair(k,f);
+      k.transition();                 // detached, but the terminal is visible
+      assert(f.eligible&&k.state()==SessionState::Active);
+      assert(feed(k,1,Kind::Text,'X',2)==InputResult::Ended);
+      assert(k.state()!=SessionState::Active);
+      assert(f.draft.empty()&&f.executed.empty()); }
+    puts("uplink_keyboard: 19 scenarios PASS");
 }
