@@ -120,6 +120,18 @@ public:
         std::lock_guard<std::mutex> g(lock_);
         return state_.phase==ServerPhase::Active && epoch==displayEpoch_;
     }
+    bool hasDisplay() const {
+        std::lock_guard<std::mutex> g(lock_);
+        return state_.phase==ServerPhase::Active && outCount_>0;
+    }
+    // Pop one row and accept it only if revocation has not moved the epoch.
+    // A rejected row is discarded. The caller must not transmit it.
+    bool claimForSend(NHLink::Record &r) {
+        uint32_t epoch=0;
+        if (!popDisplay(r, epoch)) return false;
+        if (!displayLive(epoch)) { r=NHLink::Record{}; return false; }
+        return true;
+    }
     bool popDisplay(NHLink::Record &r, uint32_t &epoch) {
         std::lock_guard<std::mutex> g(lock_);
         if (state_.phase!=ServerPhase::Active || !outCount_) return false;
@@ -137,8 +149,7 @@ public:
     }
     // Worker-only drain; the foreground never blocks on outbound mirror rows.
     bool popDisplay(NHLink::Record &r) {
-        uint32_t epoch=0;
-        return popDisplay(r, epoch);
+        return claimForSend(r);
     }
     bool pop(NHLink::Record &r) {
         std::lock_guard<std::mutex> g(lock_);

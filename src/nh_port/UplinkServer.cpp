@@ -201,11 +201,10 @@ void runConnection(uint32_t ip){
         // drop input, and never retried after a close.
         for(unsigned i=0;i<4&&!mailbox.queued();++i){
             Record row{};
-            uint32_t epoch=0;
-            if(!mailbox.popDisplay(row, epoch))break;
-            // A row already popped is dropped if mirror revocation moved the
-            // epoch. A row inside sendRecord cannot be recalled.
-            if(!mailbox.displayLive(epoch))break;
+            if(!mailbox.claimForSend(row)){
+                if(!mailbox.hasDisplay())break;
+                continue;
+            }
             if(!tls.sendRecord(row))return;
         }
         // Yield after each chunk, even on a continuously readable peer.

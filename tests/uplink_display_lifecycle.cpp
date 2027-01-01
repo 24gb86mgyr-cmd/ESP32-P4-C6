@@ -73,6 +73,35 @@ int main() {
         assert(!m.displayLive(epoch));
         assert(!m.popDisplay(got));
     }
+    // Send claim rejects a revoked row, then accepts only a later row.
+    {
+        ServerMailbox m;
+        active(m);
+        assert(m.pushDisplay(line('A')));
+        m.revokeDisplay();
+        Record got{};
+        assert(!m.claimForSend(got));
+        assert(m.pushDisplay(line('B')));
+        assert(m.claimForSend(got) && got.display.text[0] == 'B');
+        assert(!m.hasDisplay());
+    }
+    // Disconnect kills a dequeued epoch. The next session does not revive it.
+    {
+        ServerMailbox m;
+        active(m);
+        assert(m.pushDisplay(line('S')));
+        Record got{};
+        uint32_t epoch = 0;
+        assert(m.popDisplay(got, epoch));
+        m.cancel();
+        assert(!m.displayLive(epoch));
+        m.workerClosed();
+        assert(m.acknowledgeClosed());
+        active(m);
+        assert(!m.displayLive(epoch));
+        assert(m.pushDisplay(line('N')));
+        assert(m.claimForSend(got) && got.display.text[0] == 'N');
+    }
     // Empty terminal capture clears output rows and leaves the status row.
     {
         Mirror mirror;
@@ -94,6 +123,8 @@ int main() {
         uint8_t n = 0;
         assert(mirror.rowText(0, status, n));
         assert(n == 18 && !strcmp(status, "MODULE 01 TERMINAL"));
+        assert(!mirror.capture("", 0));
+        assert(!mirror.capture(nullptr, 0));
     }
     puts("PASS display lifecycle: revocation, dequeued drop, empty terminal clear");
     return 0;

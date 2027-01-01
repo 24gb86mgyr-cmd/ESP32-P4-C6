@@ -682,7 +682,7 @@ bool nhUplinkNavVerified(uint64_t session,NHLink::NavAction action){
         clear.op=NHLink::DisplayOp::Clear;
         nhUplinkServerPushDisplay(clear);
         const char* text=out?lv_textarea_get_text(out):nullptr;
-        if(text&&*text)uplinkMirror.capture(text,strlen(text));
+        uplinkMirror.capture(text?text:"", text?strlen(text):0);
         NHLink::Display row{};
         while(uplinkMirror.take(row))nhUplinkServerPushDisplay(row);
         return true;
