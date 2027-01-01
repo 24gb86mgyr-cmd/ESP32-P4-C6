@@ -196,6 +196,17 @@ void runConnection(uint32_t ip){
         }
         if(count&&!mailbox.pushBatch(batch,count))return;
         if(count)lastValid=millis();
+        // Bounded mirror egress, subordinate to keyboard traffic: while any
+        // inbound input is waiting, mirror rows wait a cycle. Never a reason to
+        // drop input, and never retried after a close.
+        for(unsigned i=0;i<4&&!mailbox.queued();++i){
+            Record row{};
+            if(!mailbox.claimForSend(row)){
+                if(!mailbox.hasDisplay())break;
+                continue;
+            }
+            if(!tls.sendRecord(row))return;
+        }
         // Yield after each chunk, even on a continuously readable peer.
         idleDelay();
     }
@@ -279,10 +290,23 @@ void nhUplinkServerPump(){
             }else if(r.kind==RecordKind::Input){
                 uint8_t bytes[WireSize]{};
                 if(!encode(r.event,bytes,sizeof bytes)||nhUplinkReceiveVerified(s.session,bytes,sizeof bytes)!=InputResult::Accepted)revoke(s.session);
+            }else if(r.kind==RecordKind::Nav){
+                // Navigation is applied by the foreground adapter and is
+                // authorized by the control session, so a remote view change
+                // releases the editor without ending the session.
+                if(!nhUplinkNavVerified(s.session,r.nav))revoke(s.session);
             }else revoke(s.session);
         }
     }
 }
+bool nhUplinkServerPushDisplay(const NHLink::Display& row){
+    if(!available)return false;
+    const auto s=mailbox.snapshot();
+    if(s.phase!=ServerPhase::Active||!s.session)return false;
+    Record r{};r.kind=RecordKind::Display;r.session=s.session;r.display=row;
+    return mailbox.pushDisplay(r);
+}
+void nhUplinkServerRevokeDisplay(){if(available)mailbox.revokeDisplay();}
 bool nhUplinkServerAvailable(){return available;}
 void nhUplinkServerBeforeDrain(){
     if(!available)return;
@@ -295,6 +319,8 @@ void nhUplinkServerBeforeDrain(){
 void nhUplinkServerBegin(){}
 void nhUplinkServerPump(){}
 void nhUplinkServerCancel(){}
+bool nhUplinkServerPushDisplay(const NHLink::Display&){return false;}
+void nhUplinkServerRevokeDisplay(){}
 bool nhUplinkServerAvailable(){return false;}
 void nhUplinkServerBeforeDrain(){}
 #endif

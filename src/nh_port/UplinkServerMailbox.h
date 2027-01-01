@@ -20,9 +20,24 @@ class ServerMailbox {
     ServerSnapshot state_{};
     NHLink::Record ring_[Capacity]{};
     unsigned head_=0, count_=0;
+    // Outbound mirror rows are advisory and bounded; the oldest is replaced
+    // when the worker cannot keep up. They never carry input authority.
+    static constexpr unsigned DisplayCapacity = 8;
+    NHLink::Display out_[DisplayCapacity]{};
+    unsigned outHead_=0, outCount_=0;
+    uint32_t displayEpoch_=1;
+    void bumpDisplayLocked() {
+        if (++displayEpoch_==0) ++displayEpoch_;
+    }
+    void clearDisplayLocked() {
+        for (auto &row:out_) row=NHLink::Display{};
+        outHead_=outCount_=0;
+        bumpDisplayLocked();
+    }
     void clearQueue() {
         for (auto &record:ring_) record=NHLink::Record{};
         head_=count_=0;
+        clearDisplayLocked();
     }
     void closeLocked() {
         clearQueue();
@@ -83,6 +98,59 @@ public:
         return true;
     }
     bool push(const NHLink::Record &r) { return pushBatch(&r,1); }
+    bool pushDisplay(const NHLink::Record &r) {
+        std::lock_guard<std::mutex> g(lock_);
+        if (state_.phase!=ServerPhase::Active || r.kind!=NHLink::RecordKind::Display ||
+            r.session!=state_.session || !NHLink::validRecord(r) ||
+            !NHLink::from(r.kind,NHLink::Sender::P4)) return false;
+        if (outCount_==DisplayCapacity) {
+            out_[outHead_]=NHLink::Display{};outHead_=(outHead_+1)%DisplayCapacity;--outCount_;
+        }
+        out_[(outHead_+outCount_)%DisplayCapacity]=r.display;++outCount_;
+        return true;
+    }
+    // Drop queued mirror rows without closing the session or the input ring.
+    // The epoch invalidates a row already popped but not yet sent.
+    void revokeDisplay() {
+        std::lock_guard<std::mutex> g(lock_);
+        if (state_.phase!=ServerPhase::Active) return;
+        clearDisplayLocked();
+    }
+    bool displayLive(uint32_t epoch) const {
+        std::lock_guard<std::mutex> g(lock_);
+        return state_.phase==ServerPhase::Active && epoch==displayEpoch_;
+    }
+    bool hasDisplay() const {
+        std::lock_guard<std::mutex> g(lock_);
+        return state_.phase==ServerPhase::Active && outCount_>0;
+    }
+    // Pop one row and accept it only if revocation has not moved the epoch.
+    // A rejected row is discarded. The caller must not transmit it.
+    bool claimForSend(NHLink::Record &r) {
+        uint32_t epoch=0;
+        if (!popDisplay(r, epoch)) return false;
+        if (!displayLive(epoch)) { r=NHLink::Record{}; return false; }
+        return true;
+    }
+    bool popDisplay(NHLink::Record &r, uint32_t &epoch) {
+        std::lock_guard<std::mutex> g(lock_);
+        if (state_.phase!=ServerPhase::Active || !outCount_) return false;
+        r=NHLink::Record{};r.kind=NHLink::RecordKind::Display;r.session=state_.session;
+        r.display=out_[outHead_];out_[outHead_]=NHLink::Display{};
+        outHead_=(outHead_+1)%DisplayCapacity;--outCount_;
+        epoch=displayEpoch_;
+        return true;
+    }
+    // Inbound input waiting for the foreground. The worker uses this to keep
+    // mirror egress subordinate to keyboard traffic.
+    unsigned queued() const {
+        std::lock_guard<std::mutex> g(lock_);
+        return state_.phase==ServerPhase::Active ? count_ : 0;
+    }
+    // Worker-only drain; the foreground never blocks on outbound mirror rows.
+    bool popDisplay(NHLink::Record &r) {
+        return claimForSend(r);
+    }
     bool pop(NHLink::Record &r) {
         std::lock_guard<std::mutex> g(lock_);
         // Fault/END/overflow always invalidates pending records before pop.
