@@ -16,7 +16,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", help="P4 USB port, e.g. /dev/cu.usbmodem101")
     parser.add_argument("--no-profile", action="store_true", help="skip credentials and use touchscreen setup")
+    parser.add_argument("--uplink-header", type=Path, default=ROOT/"include/UplinkLocal.h", help="Existing private header matching ADV")
+    parser.add_argument("--no-uplink", action="store_true", help="Explicitly build without ADV transport")
     args = parser.parse_args()
+    if not args.no_uplink and not args.uplink_header.is_file():
+        raise SystemExit("Matching ADV PSK header required; use --no-uplink only for standalone builds.")
     pio = shutil.which("pio") or shutil.which("platformio") or str(Path.home()/".platformio/penv/bin/pio")
     if not Path(pio).is_file():
         raise SystemExit("PlatformIO missing. Start in the PlatformIO terminal.")
@@ -35,9 +39,8 @@ def main():
         for name in ("lib", "vendor", "src"):
             shutil.copytree(ROOT/name, root/name)
         (root/"include").mkdir(mode=0o700)
-        uplink = ROOT/"include/UplinkLocal.h"
-        if uplink.is_file():
-            shutil.copyfile(uplink, root/"include/UplinkLocal.h")
+        if not args.no_uplink:
+            shutil.copyfile(args.uplink_header, root/"include/UplinkLocal.h")
         if not args.no_profile:
             with (root/"include/WexpWifiProfile.h").open("x") as f:
                 for name, value in (("wifiSsid", ssid), ("wifiPassword", password)):
@@ -51,7 +54,7 @@ def main():
             required.extend([ssid+b"\0", password+b"\0"])
         if not all(token in image for token in required):
             raise SystemExit("Image or profile mismatch. No upload.")
-        print("ADV header included." if uplink.is_file() else "No ADV header. Standalone image.")
+        print("ADV transport header supplied." if not args.no_uplink else "ADV transport explicitly disabled.")
         print("R01.6.7 verified. No built-in profile." if args.no_profile else
               "R01.6.7 and profile bytes verified. The image contains the password.")
         if not args.port:
