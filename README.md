@@ -24,8 +24,8 @@ In modes 14 and 26, use `stop`, `e` or `d` to disable the station without deleti
 A profile contains one network name (SSID) and passphrase. A temporary profile lives in memory. A saved profile lives in nonvolatile storage (NVS) on the P4. A built-in profile is compiled into an image.
 
 1. Use `m 14` or `m 26`, then `profile` to check which source is active. If connected, use `d` and wait for disconnection.
-2. Type `setup` with no arguments. Enter the network name on the touchscreen and press ENTER. At PASS, enter the password on the touchscreen and press ENTER. Use 1–32 printable ASCII characters for the SSID and 8–63 for the passphrase. Case and spaces matter. DEL removes the last character. Submit an empty field to cancel, or use Ctrl+C over USB. Entry expires after two minutes of inactivity.
-3. Use `scan profile`, wait for completion, then `c`. Check `diag` after the result. Credentials are never supplied as terminal arguments. USB commands are suspended during touchscreen entry.
+2. Type `setup` with no arguments. The terminal opens and the keyboard stays up. Enter the network name and press ENTER. At PASS, enter the password and press ENTER. The touchscreen masks the password. USB shows stars and does not keep the password in command history. Use 1–32 printable ASCII characters for the SSID and 8–63 for the passphrase. Case and spaces matter. DEL or Backspace removes the last character. Submit an empty field to cancel, leave the terminal, or use Ctrl+C. Entry expires after two minutes of inactivity.
+3. Use `scan profile`, wait for completion, then `c`. Check `diag` after the result. Do not pass a password as a command argument.
 4. To keep a successful connection profile across boots, use `save` after the station has obtained an IP address. It replaces the single saved profile. To discard a trial, disconnect first if needed, then use `restore` or restart. At startup the saved profile takes priority over the built-in one. Use `c` to connect.
 5. While disconnected, `forget confirm` removes the NVS profile and returns to the built-in one if present. This is not a secure erase. It cannot remove credentials compiled into firmware.
 

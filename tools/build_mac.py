@@ -34,8 +34,11 @@ def main():
             shutil.copyfile(ROOT/name, root/name)
         for name in ("lib", "vendor", "src"):
             shutil.copytree(ROOT/name, root/name)
+        (root/"include").mkdir(mode=0o700)
+        uplink = ROOT/"include/UplinkLocal.h"
+        if uplink.is_file():
+            shutil.copyfile(uplink, root/"include/UplinkLocal.h")
         if not args.no_profile:
-            (root/"include").mkdir()
             with (root/"include/WexpWifiProfile.h").open("x") as f:
                 for name, value in (("wifiSsid", ssid), ("wifiPassword", password)):
                     encoded = "".join("\\%03o" % byte for byte in value)
@@ -48,6 +51,7 @@ def main():
             required.extend([ssid+b"\0", password+b"\0"])
         if not all(token in image for token in required):
             raise SystemExit("Image or profile mismatch. No upload.")
+        print("ADV header included." if uplink.is_file() else "No ADV header. Standalone image.")
         print("R01.6.7 verified. No built-in profile." if args.no_profile else
               "R01.6.7 and profile bytes verified. The image contains the password.")
         if not args.port:

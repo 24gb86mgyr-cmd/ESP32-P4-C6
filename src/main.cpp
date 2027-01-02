@@ -59,7 +59,7 @@ static String displayInput() {
     if(end>=0) {
         key=key.substring(0,end);
         key.toLowerCase();
-        if(key=="c"||key=="connect"||key=="conncect") {
+        if(key=="c"||key=="connect"||key=="conncect"||key=="setup"||key=="password"||key=="pass"||key=="psk"||key=="passwd") {
             int start=0;
             while(start<(int)serialbuf.length() && serialbuf[start]==' ') ++start;
             for(unsigned i=start+key.length()+1;i<visibleLine.length();++i) visibleLine[i]='*';
@@ -73,7 +73,8 @@ static void serialPrompt() {
     serialText(selecting ? String("Mode number > ") : String(modes[mode - 1]) + "> ");
 }
 static void append(String s, bool mirror=true){nhPanelAppend(s);logbuf+=s; if(logbuf.length()>12000)logbuf.remove(0,logbuf.length()-10000);lv_textarea_set_text(out,logbuf.c_str());lv_textarea_set_cursor_pos(out,LV_TEXTAREA_CURSOR_LAST);if (!mirror) return;if (!serialAtLineStart) serialText("\n");serialText(s);}
-static void layout(bool show){visible=show; if(show)lv_obj_clear_flag(kb,LV_OBJ_FLAG_HIDDEN);else lv_obj_add_flag(kb,LV_OBJ_FLAG_HIDDEN);lv_obj_set_height(out,show?210:406);lv_obj_set_y(in,show?244:440);lv_obj_set_y(prompt,show?251:447);lv_label_set_text(lv_obj_get_child(toggle,0),show?"v HIDE":"^ KYBD");}
+static bool credentialKeys=false;
+static void layout(bool show){if(credentialKeys)show=true;visible=show; if(show)lv_obj_clear_flag(kb,LV_OBJ_FLAG_HIDDEN);else lv_obj_add_flag(kb,LV_OBJ_FLAG_HIDDEN);if(credentialKeys&&kb)lv_obj_move_foreground(kb);lv_obj_set_height(out,show?210:406);lv_obj_set_y(in,show?244:440);lv_obj_set_y(prompt,show?251:447);lv_label_set_text(lv_obj_get_child(toggle,0),show?"v HIDE":"^ KYBD");}
 static void nh_layout() {
     if (nh_shell_is_terminal()) layout(visible);
     else uplinkLocalAction();
@@ -398,6 +399,7 @@ static unsigned used;
 static unsigned long lastKey;
 
 static void finishEntry(const String &message) {
+    credentialKeys=false;
     entry=Entry::None;
     for (volatile char &c : draftKey) c=0;
     memset(draftName,0,sizeof(draftName));
@@ -460,7 +462,7 @@ static void execute(String cmd,bool fromUSB=false){
  verb=aliasManager.expand(key).c_str();
  const String previous=history;
  // Never echo or store connection arguments, even when entered in the wrong mode.
- history=verb=="connect"?verb:cmd;
+ history=(verb=="connect"||verb=="setup"||verb=="password"||verb=="pass"||verb=="psk"||verb=="passwd")?verb:cmd;
  recall.add(history.c_str());
  append(String(modes[mode-1])+"> "+history+"\n",!fromUSB);
  String modeOutput;
@@ -475,9 +477,11 @@ static void execute(String cmd,bool fromUSB=false){
          entry=Entry::Name;
          used=0;
          lastKey=millis();
+         credentialKeys=true;
+         nh_shell_open_terminal();
          layout(true);
          lv_label_set_text(prompt,"SSID>");
-         append("[Wi-Fi] Enter network name on touchscreen only. Empty ENTER cancels.\n");
+         append("[Wi-Fi] Enter network name on the on-screen or USB keyboard. Empty ENTER cancels.\n");
          return;
      }
  }
@@ -526,6 +530,7 @@ static void execute(String cmd,bool fromUSB=false){
  else if((mode==14||(mode==26&&verb!="status"))&&wifiStationCommand(verb,args,modeOutput)){append(modeOutput);}
  else if(verb=="status")append(String("P4 terminal ACTIVE\nC6 BLE initialized=")+(bleStarted?"YES":"NO")+" ready="+(bleReady?"YES":"NO")+"\n"+wifiStationStatus()+"C5 TCP / Pi SSH: pending\n");
  else if(verb=="scan"||verb=="ble")append("For BLE: m 13, i, wait for READY, then scan 15 or scan pulse 15. For Wi-Fi: m 14, then scan.\n");
+ else if(verb=="password"||verb=="pass"||verb=="psk"||verb=="passwd")append("Passwords are not commands. Use setup, then the on-screen or USB keyboard.\n");
  else append("UNAVAILABLE: command handler not integrated.\n");
  const String screenPrompt = selecting ? String("Mode #>") : String(modes[mode - 1]) + ">";
  lv_label_set_text(prompt, screenPrompt.c_str());
@@ -813,9 +818,23 @@ void loop(){if(!out){delay(100);return;}lvgl_glue_handler();
     static uint32_t nhPollAt=0;
     if(uint32_t(millis()-nhPollAt)>=250){nhPollAt=millis();nhPortTick(bleReady&&ble_gap_disc_active());}
     if(entry!=Entry::None) {
-        if(millis()-lastKey>120000) finishEntry("[Wi-Fi] Setup expired.\n");
-        for(int n=0;n<128 && Serial.available();++n) {
-            if(Serial.read()==3 && entry!=Entry::None) finishEntry("[Wi-Fi] Setup canceled.\n");
+        if(!nh_shell_is_terminal()) finishEntry("[Wi-Fi] Setup canceled.\n");
+        else {
+            if(kb && lv_obj_has_flag(kb,LV_OBJ_FLAG_HIDDEN)) layout(true);
+            if(millis()-lastKey>120000) finishEntry("[Wi-Fi] Setup expired.\n");
+            for(int n=0;n<128 && entry!=Entry::None && Serial.available();++n) {
+                int c=Serial.read();
+                if(c==3){finishEntry("[Wi-Fi] Setup canceled.\n");break;}
+                if(c=='\n' && serialCR){serialCR=false;continue;}
+                serialCR=(c=='\r');
+                if(c=='\r'||c=='\n') profileKey(46,0);
+                else if(c==8||c==127){profileKey(9,0);serialText("\b \b");}
+                else if(c>=32 && c<=126){
+                    const bool secret=entry==Entry::Secret;
+                    profileKey(-1,(char)c);
+                    serialText(secret?"*":String((char)c));
+                }
+            }
         }
         nhUplinkServerPump();
         return;
