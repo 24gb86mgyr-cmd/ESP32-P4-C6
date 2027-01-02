@@ -2,6 +2,7 @@
 // src/Services/WifiService.cpp. See LICENSE-ESP32-Bit-Pirate.
 #include "WifiStation.h"
 #include "NetworkList.h"
+#include "WifiProfilePick.h"
 
 #include <WiFi.h>
 #include <esp_wifi.h>
@@ -483,17 +484,21 @@ void wifiTask(void *)
 void wifiLoadProfile()
 {
     fallback();
+    const bool builtinValid = valid(active);
     Preferences prefs;
     if (!prefs.begin(storeName, true)) return;
     Profile stored{};
-    if (prefs.getBytesLength(storeKey) == sizeof(stored) &&
-        prefs.getBytes(storeKey, &stored, sizeof(stored)) == sizeof(stored) && valid(stored)) {
-        if (!valid(active)) {
-            active = stored;
-            source = Source::Saved;
-        }
-    }
+    const bool savedValid =
+        prefs.getBytesLength(storeKey) == sizeof(stored) &&
+        prefs.getBytes(storeKey, &stored, sizeof(stored)) == sizeof(stored) &&
+        valid(stored);
     prefs.end();
+    // Keyboard save wins over the image. forget removes it and fallback()
+    // returns to the compiled profile, when one was built in.
+    if (wifiProfilePick(builtinValid, savedValid) == 2) {
+        active = stored;
+        source = Source::Saved;
+    }
 }
 
 bool wifiCanChangeProfile()
